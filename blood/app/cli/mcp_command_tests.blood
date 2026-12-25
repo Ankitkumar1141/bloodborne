@@ -1,0 +1,82 @@
+// What a stdio MCP server is started with, by `mcp list` and by a session, seen by a real child process.
+namespace app
+
+// Writes its environment to the file named by its argument, then answers the handshake.
+const TEST_SERVER: str = r#"env > "$1"
+while IFS= read -r line; do
+    case "$line" in
+        *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}' ;;
+        *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}' ;;
+    esac
+done
+"#
+
+priv fn outer_environment() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("PATH", "/usr/bin:/bin"), ("HOME", "/h"), ("LANG", "C.UTF-8"), ("HTTPS_PROXY", "http://proxy.example"),
+        ("OPENAI_API_KEY", "made-up-openai"), ("GEMINI_API_KEY", "made-up-gemini"), ("ANTHROPIC_AUTH_TOKEN", "made-up-anthropic"),
+        ("BLOODBORNE_SERVER_TOKEN", "made-up-token"),
+    ])?
+}
+
+priv fn server_place(dir: str) -> Place { Place { cwd: dir.clone(), home: dir.clone(), agent_dir: dir.clone() } }
+
+// One server without `env`, and one that names two keys, in both ways to write a variable.
+priv fn put_servers(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$dir/server.sh", TEST_SERVER)?
+    let named = r#"{"GEMINI_API_KEY":"$GEMINI_API_KEY","RENAMED":"${OPENAI_API_KEY}"}"#
+    let plain = "{\"command\":\"/bin/sh\",\"args\":[\"$dir/server.sh\",\"$dir/plain.txt\"]}"
+    let keyed = "{\"command\":\"/bin/sh\",\"args\":[\"$dir/server.sh\",\"$dir/keyed.txt\"],\"env\":$named}"
+    put("$dir/mcp.json", "{\"mcpServers\":{\"plain\":$plain,\"keyed\":$keyed}}")?
+}
+
+priv fn check_servers(dir: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let plain = std.sys.Fs.read_text("$dir/plain.txt")?
+    assert !plain.contains("made-up")
+    assert plain.contains("PATH=/usr/bin:/bin\n") && plain.contains("HOME=/h\n") && plain.contains("LANG=C.UTF-8\n")
+    assert plain.contains("HTTPS_PROXY=http://proxy.example\n")
+    let keyed = std.sys.Fs.read_text("$dir/keyed.txt")?
+    assert keyed.contains("GEMINI_API_KEY=made-up-gemini\n") && keyed.contains("RENAMED=made-up-openai\n")
+    assert !keyed.contains("\nOPENAI_API_KEY=") && !keyed.contains("made-up-anthropic") && !keyed.contains("made-up-token")
+}
+
+test "mcp list starts a server with the variables its entry names" {
+    provide { std.sys.Host, wire.Abort.Never, ai.Transport.Curl } {
+        let temp = std.test.TempDir.with_prefix("app-mcp-list")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        put_servers(dir)?
+        provide { std.sys.Env.Fixed(outer_environment()?), std.sys.Stdio.Capture } {
+            assert run_mcp_command(["list"], server_place(dir), false) == 0
+        }
+        check_servers(dir)?
+    }
+}
+
+test "a session starts a server with the variables its entry names" {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.with_prefix("app-mcp-run")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        put_servers(dir)?
+        let place = server_place(dir)
+        let desk = std.sync.Shared.new_mutex(agent.Desk {})
+        defer std.sync.Shared.release_mutex(move desk)
+        let commands: std.sync.Channel<wire.Command> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move commands)
+        let events: std.sync.Channel<wire.Event> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move events)
+        // Lists the models once the servers run, so that no turn starts.
+        let a = parse_args(["--no-session", "--list-models"])
+        provide {
+            std.sys.Env.Fixed(outer_environment()?), std.sys.Stdio.Capture, agent.DeskAbort(desk), agent.DeskHost(desk, events), ai.Transport.Curl,
+            TestProvider, NoAccounts, NoTools, agent.Pause.Live, NoTrash, NoSharer, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+        } {
+            let env: Map<str, str> = Map.new()
+            for (name, value) in std.sys.Env.vars() { env.insert(name.clone(), value.clone()) }
+            let run = begin_run(a, place)?
+            assert run_with_mcp(true, a, place, move run, [], desk, commands, events, dir, false, env, dir) == 0
+        }
+        check_servers(dir)?
+    }
+}

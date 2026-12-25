@@ -62,14 +62,30 @@ pub fn tool_names(a: Args, settings: agent.Settings) -> tools.ToolSelection fail
     try { tools.select_tools(flags)? } catch { tools.Refusal { message } => fail Refused { reason: message.clone() } }
 }
 
+// The variables that hold a model provider's key or the token of `serve`.
+priv fn secret_variables() -> Vec<str> {
+    let out = ai.key_variables()
+    out.push(TOKEN_VARIABLE.clone())
+    out
+}
+
+/// What a stdio MCP server inherits: every variable except those secrets. A server that needs one names it in its `env`.
+pub fn server_environment() -> Vec<(str, str)> needs { std.sys.Env } {
+    let hidden = secret_variables()
+    let out: Vec<(str, str)> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !hidden.contains(name) { out.push((name.clone(), value.clone())) }
+    }
+    out
+}
+
 /// Where and how the tools work.
 pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Setup needs { std.sys.Env } {
     let c = std.json.Cursor.new(settings.raw)
     let bin_dir = std.sys.Env.var_non_empty("BLOODBORNE_BIN_DIR") ?? std.path.join(place.home, ".local/bin")
     // Read from the user's own file only: a project must not be able to ask for the keys.
     let keys_allowed = std.json.Cursor.new(settings.global).bool_or("shellApiKeys", false) ?? false
-    let hidden = if keys_allowed { [] } else { ai.key_variables() }
-    hidden.push(TOKEN_VARIABLE.clone())
+    let hidden: Vec<str> = if keys_allowed { [TOKEN_VARIABLE.clone()] } else { secret_variables() }
     tools.Setup {
         cwd: cwd.clone(),
         home: place.home.clone(),

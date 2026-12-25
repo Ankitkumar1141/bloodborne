@@ -323,3 +323,28 @@ test "a server's own word that a tool only reads counts only when the user trust
         assert declared_access(true, .Deferred, true) == "mcp__s__look:plan tool_search:build"
     }
 }
+
+test "a server that is started again gets the manager's environment and nothing else" {
+    let script = r#"while IFS= read -r line; do
+        case "$line" in
+            *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}' ;;
+            *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"look","inputSchema":{"type":"object"}}]}}' ;;
+            *'"tools/call"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"'"$KEPT $OWN [$HOME]"'"}]}}' ;;
+        esac
+    done"#
+    let http = std.sync.Shared.new_mutex(BoxHttp {})
+    defer std.sync.Shared.release_mutex(move http)
+    provide { std.sys.Host, BoxTransport(http), BoxNoAbort } {
+        let own: Map<str, str> = Map.new()
+        own.insert("OWN", "named")
+        let server = ServerConfig { name: "s", transport: .Stdio { command: "/bin/sh", args: ["-c", script], env: own, cwd: "/tmp" } }
+        let mgr = Manager.start(LoadedConfig { servers: [server] }, .None, [], "0.1.0", "/tmp", [("KEPT", "kept")])
+        match std.mem.replace(mut mgr.slots[0].conn, .None) {
+            .Some(first) => first.close(),
+            .None => {}
+        }
+        let again = run_mcp_tool(mut mgr, wire.ToolCall { id: "c1", name: "mcp__s__look", args: "{}" })
+        mgr.close()
+        assert !again.is_error && again.content[0] is .Text { text: "kept named []" }
+    }
+}
