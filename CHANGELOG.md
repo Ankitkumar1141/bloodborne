@@ -27,6 +27,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - Reconnect to an MCP server that died, on the next call to it.
 - Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.
 - Start with `hideThinkingBlock` and `treeFilterMode` from your settings. Hide the unused Share destination option.
+- Tell the parent when a subagent reaches 15 turns with work left to do.
 
 ## [0.4.0] - 2026-12-24
 

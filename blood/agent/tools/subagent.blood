@@ -249,5 +249,6 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
         text = "Subagent aborted"
     }
     if text.is_empty() { text = "(subagent returned no text)" }
+    if end.hit_turn_limit { text.push("\n\nStopped after ${MAX_SUBAGENT_TURNS} turns before it was finished.") }
     wire.ToolOutcome { content: [.Text { text }], details, is_error }
 }
