@@ -92,6 +92,7 @@ pub fn Manager.notices(mgr: Manager) -> Vec<str> {
 
 /// Short system prompt section listing connected MCP servers with indirect tools.
 pub fn Manager.prompt_summary(mgr: Manager) -> str {
+    if !tool_allowed(mgr, TOOL_SEARCH_NAME) { return "" }
     let lines: Vec<str> = []
     for slot in mgr.slots {
         if !slot.config.enabled || !slot.connected { continue }
@@ -173,6 +174,7 @@ pub layer Toolbox.Mcp(
         std.sync.Shared.with_mutex(manager) { mut mgr =>
             // The user may have aborted while this call waited for the lock.
             if wire.Abort.requested() { return tool_error("Operation aborted") }
+            if !tool_allowed(mgr, call.name) { return tool_error("MCP tool ${call.name} not found") }
             if call.name == TOOL_SEARCH_NAME {
                 let outcome = run_tool_search(deferred_tools(mgr), mut mgr.loaded, call.args)
                 let updated = declared_mcp_specs(mgr)
@@ -212,8 +214,10 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
         }
     }
     // Searching changes nothing, but a mode that keeps only readers has no use for it when it cannot find one.
-    if need_search { out.push(tool_search_spec(if finds_readers { .Read } else { .Unverified })) }
-    if need_resources {
+    if need_search && tool_allowed(mgr, TOOL_SEARCH_NAME) {
+        out.push(tool_search_spec(if finds_readers { .Read } else { .Unverified }))
+    }
+    if need_resources && tool_allowed(mgr, LIST_RESOURCES_TOOL) {
         out.push(wire.ToolSpec {
             name: LIST_RESOURCES_TOOL.clone(),
             description: "List resources offered by connected MCP servers.",
@@ -221,6 +225,8 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
             access: .Read,
             snippet: "List MCP server resources",
         })
+    }
+    if need_resources && tool_allowed(mgr, LIST_RESOURCE_TEMPLATES_TOOL) {
         out.push(wire.ToolSpec {
             name: LIST_RESOURCE_TEMPLATES_TOOL.clone(),
             description: "List resource URI templates offered by connected MCP servers.",
@@ -228,6 +234,8 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
             access: .Read,
             snippet: "List MCP resource templates",
         })
+    }
+    if need_resources && tool_allowed(mgr, READ_RESOURCE_TOOL) {
         out.push(wire.ToolSpec {
             name: READ_RESOURCE_TOOL.clone(),
             description: "Read a resource from a connected MCP server by server name and URI.",
@@ -274,19 +282,23 @@ priv fn server_summary(slot: ServerSlot) -> str {
 }
 
 priv fn tool_allowed(mgr: Manager, name: str) -> bool {
-    if mgr.allow_mcp is .Some(patterns) {
-        let ok = false
-        for p in patterns { if matches_tool_pattern(p, name) { ok = true } }
-        if !ok { return false }
-    }
     for ex in mgr.exclude {
         if matches_tool_pattern(ex, name) { return false }
     }
-    true
+    let .Some(entries) = mgr.allow_mcp else { return true }
+    // The CLI accepts either patterns or a sequence of exact +name and -name changes.
+    let modifiers = false
+    let allowed = true
+    for entry in entries {
+        if entry.starts_with("+") || entry.starts_with("-") {
+            modifiers = true
+            if entry[1..] == name { allowed = entry.starts_with("+") }
+        } else if matches_tool_pattern(entry, name) { return true }
+    }
+    modifiers && allowed
 }
 
 priv fn find_slot(mgr: Manager, full_name: str) -> Option<(u64, str)> {
-    if !tool_allowed(mgr, full_name) { return .None }
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled { continue }
         for t in mgr.slots[i].tools {

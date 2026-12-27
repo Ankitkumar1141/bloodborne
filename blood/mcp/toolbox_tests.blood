@@ -73,6 +73,47 @@ priv fn has_spec(specs: Vec<wire.ToolSpec>, name: str) -> bool {
     false
 }
 
+test "tool selection applies to MCP declarations, search, resources and calls" {
+    let replies: Vec<str> = [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"resources":{}}}}"#,
+        "",
+        r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"add","inputSchema":{"type":"object"}}]}}"#,
+    ]
+    let http = std.sync.Shared.new_mutex(BoxHttp { replies })
+    defer std.sync.Shared.release_mutex(move http)
+    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, BaseTools } {
+        let server = ServerConfig {
+            name: "math",
+            exposures: Exposures { server: .Direct },
+            transport: .Http { url: "https://math.example/mcp", headers: [], auth_provider: .None },
+        }
+        let mgr = Manager.start(LoadedConfig { servers: [server] }, .Some(["read"]), [], "0.1.0", "/tmp", [])
+        assert declared_mcp_specs(mgr).is_empty()
+        mgr.allow_mcp = .Some(["mcp__math__*", "read_mcp_resource"])
+        let selected = declared_mcp_specs(mgr)
+        assert selected.len() == 2 && has_spec(selected, "mcp__math__add") && has_spec(selected, "read_mcp_resource")
+        mgr.slots[0].tools[0].exposure = .Deferred
+        assert !has_spec(declared_mcp_specs(mgr), "tool_search") && mgr.prompt_summary().is_empty()
+        mgr.allow_mcp = .Some(["-bash", "-mcp__math__add", "+mcp__math__add"])
+        assert has_spec(declared_mcp_specs(mgr), "tool_search")
+        mgr.allow_mcp = .Some(["+mcp__math__add", "-mcp__math__add"])
+        assert !has_spec(declared_mcp_specs(mgr), "tool_search")
+        mgr.allow_mcp = .Some(["*"])
+        mgr.exclude = ["*"]
+        assert declared_mcp_specs(mgr).is_empty()
+        let cache = mgr.spec_snapshot()
+        let shared = std.sync.Shared.new_mutex(move mgr)
+        provide { Toolbox.Mcp(shared, cache) } {
+            assert call_add().is_error
+            let list = wire.ToolCall { id: "r", name: "list_mcp_resources", args: "{}" }
+            assert wire.Toolbox.run(list, wire.ToolContext {}, |_s| {}).is_error
+            assert sent_with(http, "resources/list") == 0
+        }
+        std.sync.Shared.release_mutex(move cache)
+        std.sync.Shared.release_mutex_with(move shared) { move m => m.close() }
+    }
+}
+
 test "Toolbox.Mcp exposes tool_search, loads deferred tools, and dispatches calls" {
     let replies: Vec<str> = [
         r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","instructions":"Math helper"}}"#,
