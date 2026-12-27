@@ -99,15 +99,14 @@ pub fn RpcSession.event(mut rpc: RpcSession, move event: wire.Event, now_ms: u64
         .Todos(items) => rpc.todos = items.clone(),
         .Reset { messages } => {
             rpc.messages = messages
-            rpc_replaced(mut rpc, .None, mut step)
+            rpc_replaced(mut rpc, mut step)
         }
         .MessageEnd(message) => rpc.messages.push(message),
         .Models(models) => rpc_models(mut rpc, models, mut step),
         .Notice { text, is_error } => {
             if is_error {
                 rpc.notice = text.clone()
-                rpc_replaced(mut rpc, .Some(text.clone()), mut step)
-                rpc_export_failed(mut rpc, text, mut step)
+                rpc_notice_failure(mut rpc, text, mut step)
             }
         }
         .Dequeued { steering, follow_up } => rpc_dequeued(mut rpc, steering, follow_up, mut step),
@@ -424,9 +423,10 @@ priv fn rpc_exported(mut rpc: RpcSession, location: str, mut step: RpcStep) {
     }
 }
 
-priv fn rpc_export_failed(mut rpc: RpcSession, error: str, mut step: RpcStep) {
+// The core runs these commands in order. One error notice answers only the oldest of them.
+priv fn rpc_notice_failure(mut rpc: RpcSession, error: str, mut step: RpcStep) {
     for i in 0..rpc.pending.len() {
-        if !(rpc.pending[i].wait is .Exported) { continue }
+        if !(rpc.pending[i].wait is .Exported || rpc.pending[i].wait is .Replaced) { continue }
         let waiting = rpc.pending[i].clone()
         step.out.push(rpc_failure(waiting.id, waiting.command, error))
         let _ = try rpc.pending.remove(i)
@@ -574,15 +574,11 @@ priv fn rpc_cycle_model(mut rpc: RpcSession, waiting: RpcPending, models: Vec<wi
     step.out.push(rpc_success(waiting.id, waiting.command, w.finish()))
 }
 
-priv fn rpc_replaced(mut rpc: RpcSession, error: Option<str>, mut step: RpcStep) {
+priv fn rpc_replaced(mut rpc: RpcSession, mut step: RpcStep) {
     for i in 0..rpc.pending.len() {
         if !(rpc.pending[i].wait is .Replaced) { continue }
         let waiting = rpc.pending[i].clone()
-        if error is .Some(text) {
-            step.out.push(rpc_failure(waiting.id, waiting.command, text))
-        } else {
-            step.out.push(rpc_success(waiting.id, waiting.command, "{\"cancelled\":false}"))
-        }
+        step.out.push(rpc_success(waiting.id, waiting.command, "{\"cancelled\":false}"))
         let _ = try rpc.pending.remove(i)
         return
     }

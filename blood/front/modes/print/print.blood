@@ -85,11 +85,11 @@ pub fn run_print(
     drain(mut run, events, options)
     if options.format == .Json {
         send_header(mut run, options)
-        return if run.broken || run.failed { 1 } else { 0 }
+    } else {
+        let text = if std.sys.Stdio.is_tty(1) { safe(report.out) } else { report.out.clone() }
+        write_stdout(mut run, text)
+        if !report.err.is_empty() { std.sys.Stdio.eprintln(safe(report.err)) }
     }
-    let text = if std.sys.Stdio.is_tty(1) { safe(report.out) } else { report.out.clone() }
-    write_stdout(mut run, text)
-    if !report.err.is_empty() { std.sys.Stdio.eprintln(safe(report.err)) }
     if run.failed || run.broken { 1 } else { report.code }
 }
 

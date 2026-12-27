@@ -197,6 +197,24 @@ test "a new session aborts a run and answers on reset or on an error" {
     assert string_at(one(failed)?, "error") == "No such session"
 }
 
+test "a failed session switch leaves the following export pending and vice versa" {
+    let rpc = rpc_started()
+    let switch = r#"{"id":"s","type":"switch_session","sessionPath":"/gone"}"#
+    let export = r#"{"id":"e","type":"export_html"}"#
+    let _ = rpc.line(switch)
+    let _ = rpc.line(export)
+    let failed = one(rpc.event(.Notice { text: "No such session", is_error: true }, 0))?
+    assert string_at(failed, "id") == "s" && string_at(failed, "error") == "No such session"
+    let saved = one(rpc.event(.Exported { location: "out.html" }, 0))?
+    assert string_at(saved, "id") == "e" && string_at(saved, "data.path") == "out.html"
+
+    let _ = rpc.line(export)
+    let _ = rpc.line(switch)
+    let refused = one(rpc.event(.Notice { text: "Failed to export session: no file", is_error: true }, 0))?
+    assert string_at(refused, "id") == "e" && string_at(refused, "error").contains("no file")
+    assert string_at(one(rpc.event(.Reset { messages: [] }, 0))?, "id") == "s"
+}
+
 test "abort answers once the run has settled" {
     let rpc = rpc_started()
     assert rpc.line("{\"type\":\"abort\"}").out.len() == 1
