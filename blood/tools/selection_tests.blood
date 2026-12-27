@@ -52,6 +52,13 @@ test "the VM tool is off until it is asked for" {
     assert picked(ToolFlags { tools: .Some(["+blood"]), exclude: ["blood"] }) == STANDARD
 }
 
+test "the screenshot tool is off until it is asked for" {
+    assert !picked(ToolFlags {}).contains("screenshot")
+    assert picked(listed(["+screenshot"])) == "$STANDARD_WITHOUT_SCOUT screenshot blood_scout"
+    assert picked(setting(["+screenshot"])) == "$STANDARD_WITHOUT_SCOUT screenshot blood_scout"
+    assert picked(ToolFlags { tools: .Some(["+screenshot"]), exclude: ["screenshot"] }) == STANDARD
+}
+
 test "exclusions and the no-tools flags remove tools" {
     assert picked(ToolFlags { exclude: ["b*"] }) == "read edit write"
     assert picked(ToolFlags { exclude: ["bash", "blood_scout"] }) == "read edit write bgrep bfd bdu bjq bawk"

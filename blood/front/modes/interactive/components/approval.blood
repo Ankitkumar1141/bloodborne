@@ -1,11 +1,11 @@
-// The question Ask mode puts before a call: what would run, and yes, always or no.
+// The question before a call that needs a yes: what would run, and yes, always or no.
 namespace front
 
 /// A call that waits for an answer.
 pub struct Asking {
     pub request_id: str
     pub call: wire.ToolCall
-    /// What `Always` covers, in the core's words.
+    /// What `Always` covers, in the core's words. Empty if this call cannot be allowed for good.
     pub always: str
 }
 
@@ -13,14 +13,14 @@ pub struct Asking {
 pub fn show_asking(mut ui: Ui) {
     let .Some(asking) = ui.asking.clone() else { return }
     if ui.overlay is .Some(_) || ui.screen is .Some(_) { return }
-    let items: Vec<PickItem> = [
-        PickItem { label: "Yes", value: "once" },
-        PickItem { label: "Yes, and allow ${safe_one(asking.always)} for this run", value: "always" },
-        PickItem { label: "No", value: "no" },
-    ]
+    let items: Vec<PickItem> = [PickItem { label: "Yes", value: "once" }]
+    let every_time = asking.always.is_empty()
+    if !every_time { items.push(PickItem { label: "Yes, and allow ${safe_one(asking.always)} for this run", value: "always" }) }
+    items.push(PickItem { label: "No", value: "no" })
     let picker = Picker.new(asking_title(asking.call), items)
-    // Whoever is writing is about to press enter for another reason.
-    if !ui.editor.is_empty() { picker.select_value("no") }
+    // Whoever is writing is about to press enter for another reason. What is asked every time comes up in Build mode too,
+    // where nobody expects a question.
+    if every_time || !ui.editor.is_empty() { picker.select_value("no") }
     ui.overlay = .Some(Overlay { kind: .Approval, picker })
     close_completion(mut ui)
 }
@@ -44,6 +44,7 @@ priv fn asking_title(call: wire.ToolCall) -> str {
     match call.name {
         "bash" => "Run this command?",
         "edit" | "write" => "Change this file?",
+        "screenshot" => "Show the model your screen?",
         _ => "Allow ${safe_one(call.name)}?",
     }
 }
@@ -81,6 +82,12 @@ priv fn asking_text(call: wire.ToolCall) -> Vec<(str, Tok)> {
                     out.push((signed("+", text_arg(change, "newText")), .ToolDiffAdded))
                 }
             }
+        }
+        "screenshot" => {
+            // The model may send the number as text, which the tool takes too.
+            let delay = safe_one(if args.get_view("delay") is .Some(d) && !d.is_null() { d.as_str() ?? d.encode() } else { "0" })
+            let when = if delay == "0" { "now" } else { "$delay seconds after you allow it" }
+            out.push(("Takes one picture of the whole focused monitor $when, and sends it with the title of the active window to the company behind the current model. The session file does not keep the picture, but it does keep what the model says about it.", .Text))
         }
         _ => {}
     }

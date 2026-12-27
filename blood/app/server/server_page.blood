@@ -462,8 +462,10 @@ function setAsking(e) {
   if (!e) return;
   const args = e.args && typeof e.args === 'object' ? e.args : {};
   const command = e.toolName === 'bash' && typeof args.command === 'string';
-  at('asking-title').textContent = command ? 'Run this command?' : 'Allow ' + e.toolName + '?';
+  const screen = e.toolName === 'screenshot';
+  at('asking-title').textContent = command ? 'Run this command?' : screen ? 'Show the model the screen of the computer the agent runs on?' : 'Allow ' + e.toolName + '?';
   at('asking-call').textContent = command ? args.command : JSON.stringify(e.args, null, 2);
+  at('asking-always').hidden = !e.always;
   at('asking-always').textContent = 'Yes, and allow ' + e.always + ' for this run';
 }
 for (const button of document.querySelectorAll('[data-answer]')) button.addEventListener('click', () => {

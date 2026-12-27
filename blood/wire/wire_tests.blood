@@ -52,3 +52,8 @@ test "plan mode allows only tools known to change nothing" {
         assert !a.waits_in(.Build) && !a.waits_in(.Plan)
     }
 }
+
+test "what shows the screen waits in every mode and is left out of plan mode" {
+    for mode in [AgentMode.Build, .Ask, .Plan] { assert Access.Screen.waits_in(mode) }
+    assert Access.Screen.allowed_in(.Build) && Access.Screen.allowed_in(.Ask) && !Access.Screen.allowed_in(.Plan)
+}

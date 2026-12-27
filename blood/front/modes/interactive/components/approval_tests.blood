@@ -29,6 +29,22 @@ test "enter allows a call once, the second choice always, and escape refuses it"
     assert answers(press(mut ui, escape(), 0)) == ["ask-1 no"] && !asking_open(ui)
 }
 
+test "a screenshot question starts on no, says what is sent, and has no always" {
+    let ui = ready_ui()
+    let call = wire.ToolCall { id: "c", name: "screenshot", args: "{\"delay\":\"5\"}" }
+    let question: wire.Event = .CallWaits { request_id: "ask-1", call: call.clone(), always: "" }
+    let _ = ui.event(question.clone())
+    assert ui.overlay is .Some(o) && o.picker.items.len() == 2 && o.picker.title == "Show the model your screen?"
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 no"]
+    let _ = ui.event(question)
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 once"]
+    // A number sent as text delays too, so it is shown.
+    let shown = asking_text(call)[0].0
+    assert shown.contains("5 seconds after you allow it") && shown.contains("whole focused monitor")
+    assert asking_text(wire.ToolCall { id: "c", name: "screenshot", args: "{}" })[0].0.contains("monitor now")
+}
+
 test "tab goes from plan back to the mode it came from" {
     let ui = ready_ui()
     let _ = keys_in(mut ui, "/ask")

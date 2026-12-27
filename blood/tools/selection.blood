@@ -2,8 +2,8 @@
 namespace tools
 
 /// Every tool this package implements, in no particular order.
-pub const TOOL_NAMES: [str; 11] = [
-    "read", "bash", "edit", "write", "bgrep", "bfd", "bdu", "bjq", "bawk", "blood_scout", "blood",
+pub const TOOL_NAMES: [str; 12] = [
+    "read", "bash", "edit", "write", "bgrep", "bfd", "bdu", "bjq", "bawk", "blood_scout", "blood", "screenshot",
 ]
 
 priv const STANDARD_NAMES: [str; 9] = ["read", "bash", "edit", "write", "bgrep", "bfd", "bdu", "bjq", "bawk"]
@@ -28,7 +28,8 @@ pub struct ToolSelection {
     pub warnings: Vec<str> = []
 }
 
-/// Applies the flags. Fails on a malformed `--tools` list. `blood` is on only when asked for.
+/// Applies the flags. Fails on a malformed `--tools` list. `blood` and `screenshot` are on
+/// only when asked for.
 pub fn select_tools(flags: ToolFlags) -> ToolSelection fails { Refusal } {
     let entries: Vec<str> = []
     if flags.tools is .Some(given) { for entry in given { entries.push(entry.clone()) } }

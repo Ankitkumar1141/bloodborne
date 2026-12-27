@@ -46,6 +46,7 @@ priv fn tool_spec(name: str) -> Option<wire.ToolSpec> {
         "bawk" => (cli_description(name), CLI_SCHEMA, wire.Access.Read),
         "blood_scout" => (SCOUT_DESCRIPTION, SCOUT_SCHEMA, wire.Access.Read),
         "blood" => (BLOOD_DESCRIPTION, BLOOD_SCHEMA, wire.Access.Read),
+        "screenshot" => (SCREENSHOT_DESCRIPTION, SCREENSHOT_SCHEMA, wire.Access.Screen),
         _ => { return .None }
     }
     let (snippet, guidelines) = prompt_text(name)
@@ -76,6 +77,7 @@ priv fn prompt_text(name: str) -> (str, Vec<str>) {
         "bawk" => ("Process text fields (safe AWK)", [NATIVE_RULE]),
         "blood_scout" => ("Trace an identifier's definition, callers, and tests in one call", ["Use blood_scout first to find a symbol's definition, callers and tests in one call."]),
         "blood" => ("Run bounded Blood pipelines across bgrep, bfd, bdu, bjq, bawk, and read in one call", ["Use blood to combine searches, counts, file reads, and summaries in one call"]),
+        "screenshot" => ("Look at the user's screen, once the user allows it", ["Use screenshot only when the task depends on what is on the screen. The user is asked every time."]),
         _ => ("", []),
     }
 }
@@ -114,6 +116,7 @@ priv fn dispatch(
         "write" => write_tool(setup, turns, args)?,
         "blood_scout" => scout_tool(setup, args, active)?,
         "blood" => blood_tool(setup, args, active)?,
+        "screenshot" => screenshot_tool(setup, args, on)?,
         _ => cli_tool(setup, name, args)?,
     }
 }

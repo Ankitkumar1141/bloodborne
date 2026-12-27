@@ -128,7 +128,7 @@ test "the engine setup carries the task choice" {
 }
 
 test "bash never gets an outer agent's session variables" {
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PI_SESSION_ID", "outer"), ("PI_MODEL", "m"), ("KEEP", "1"), ("PATH", "/usr/bin")])?) } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PI_SESSION_ID", "outer"), ("PI_MODEL", "m"), ("KEEP", "1"), ("PATH", "/usr/bin")])?), std.sys.MemFs } {
         let env = tool_setup(test_place(), "/w", agent.settings_from("{}", "{}")).shell_env
         assert env.contains("KEEP=1") && env.contains("PATH=/h/.local/bin:/usr/bin")
         for pair in env { assert !pair.starts_with("PI_") }
@@ -136,7 +136,7 @@ test "bash never gets an outer agent's session variables" {
 }
 
 test "bash gets provider keys only if the user's own settings say so" {
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "k"), ("PATH", "/usr/bin")])?) } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "k"), ("PATH", "/usr/bin")])?), std.sys.MemFs } {
         let place = test_place()
         let usual = tool_setup(place, "/w", agent.settings_from("{}", "{}"))
         assert usual.hidden_from_bash.contains("OPENAI_API_KEY") && usual.hidden_from_bash.contains("ANTHROPIC_AUTH_TOKEN")

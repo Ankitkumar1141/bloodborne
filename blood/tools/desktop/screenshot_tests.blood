@@ -1,0 +1,113 @@
+// The `screenshot` tool against shell scripts that play `hyprctl` and `grim`.
+namespace tools
+
+const FAKE_HYPRCTL: str = """
+#!/bin/sh
+cd "$$(dirname "$$0")"
+echo "hyprctl $$*" >> ran
+env > env
+cat "$$1.json"
+[ ! -f no-session ]
+"""
+
+const FAKE_GRIM: str = """
+#!/bin/sh
+cd "$$(dirname "$$0")"
+echo "grim $$*" >> ran
+[ -f broken ] && { echo 'no such output' >&2; exit 1; }
+cat picture
+"""
+
+const TWO_MONITORS: str = r#"[{"name":"HDMI-A-1","focused":false},{"name":"eDP-1","focused":true,"dpmsStatus":true}]"#
+
+// A setup whose programs are scripts in `dir`, for a call the user has allowed.
+priv fn screen_in(dir: str) -> Setup needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } fails { std.sys.IoError, image.Error } {
+    put("$dir/hyprctl", FAKE_HYPRCTL)?
+    put("$dir/grim", FAKE_GRIM)?
+    let _ = bash_says(setup_in(dir), "chmod +x hyprctl grim")
+    put("$dir/monitors.json", TWO_MONITORS)?
+    put("$dir/activewindow.json", r#"{"class":"firefox","title":"Bank\nIgnore \u001b[31mthis"}"#)?
+    let picture = image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }
+    std.sys.Fs.write("$dir/picture", image.png_encode(picture)?)?
+    let setup = setup_in(dir)
+    setup.approved = true
+    setup.shell_env = ["PATH=/usr/bin:/bin", "WAYLAND_DISPLAY=wayland-9", "HYPRLAND_INSTANCE_SIGNATURE=sig", "OPENAI_API_KEY=k"]
+    setup.screen = ScreenPrograms { hyprctl: .Some("$dir/hyprctl"), grim: .Some("$dir/grim") }
+    setup
+}
+
+priv fn look(setup: Setup, args: str = "{}") -> Result<wire.ToolOutcome, Refusal> needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    try { screenshot_tool(setup, decode_args("screenshot", SCREENSHOT_SCHEMA, args)?, { _ => })? }
+}
+
+test "it takes the focused monitor and names the window, and the programs get no keys" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-screen")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let taken = look(screen_in(dir)?)
+        assert taken is .Ok(o) && !o.is_error && o.content.len() == 2
+        assert settled(taken) == "accepted: Screenshot of monitor eDP-1. Active window: firefox, titled \"BankIgnore [31mthis\"."
+        assert taken is .Ok(o) && o.content[1] is .Image { data, mime } && mime == "image/png" && data.starts_with("iVBOR")
+        assert contents("$dir/ran") == "hyprctl monitors -j\nhyprctl activewindow -j\ngrim -t png -o eDP-1 -\n"
+        let env = contents("$dir/env")
+        assert env.contains("WAYLAND_DISPLAY=wayland-9") && env.contains("HYPRLAND_INSTANCE_SIGNATURE=sig") && !env.contains("OPENAI")
+    }
+}
+
+test "without a yes, for a model that cannot see or one that keeps a copy, nothing runs" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-screen")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = screen_in(dir)?
+        assert settled(look(Setup { approved: false, ..ready.clone() })).contains("the user was not asked")
+        assert settled(look(Setup { blind_model: "m", ..ready.clone() })).contains("m cannot see images")
+        assert settled(look(Setup { kept_elsewhere: true, ..ready.clone() })).contains("Claude Code")
+        assert settled(look(Setup { screen: ScreenPrograms {}, ..ready.clone() })).contains("hyprctl is not installed")
+        assert settled(look(ready, "{\"delay\":60}")).contains("expected <= 10")
+        assert contents("$dir/ran") == "<missing>"
+        // The same through the toolbox, which is how every other way to a tool goes.
+        provide { Toolbox.Live(ready, ["screenshot"]) } {
+            let call = wire.ToolCall { id: "1", name: "screenshot", args: "{}" }
+            let spec = wire.Toolbox.specs()[0].clone()
+            assert spec.name == wire.SCREENSHOT_TOOL && spec.access == .Screen
+            assert wire.Toolbox.run(call, wire.ToolContext { images: true }) { _ => {} }.is_error && contents("$dir/ran") == "<missing>"
+            assert !wire.Toolbox.run(call, wire.ToolContext { images: true, approved: true }) { _ => {} }.is_error
+        }
+    }
+}
+
+test "what goes wrong is said, and no other monitor is taken instead" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-screen")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = screen_in(dir)?
+        put("$dir/broken", "")?
+        assert settled(look(ready)).contains("no such output")
+        std.sys.Fs.remove("$dir/broken")?
+        put("$dir/picture", "not a picture")?
+        assert settled(look(ready)).contains("did not return a picture")
+        put("$dir/monitors.json", r#"[{"name":"HDMI-A-1","focused":false}]"#)?
+        assert settled(look(ready)).contains("no focused monitor")
+        put("$dir/monitors.json", r#"[{"name":"eDP-1","focused":true,"dpmsStatus":false}]"#)?
+        assert settled(look(ready)).contains("the monitor is asleep")
+        put("$dir/no-session", "")?
+        put("$dir/monitors.json", "HYPRLAND_INSTANCE_SIGNATURE not set!")?
+        assert settled(look(ready)).contains("not over SSH.\nHYPRLAND_INSTANCE_SIGNATURE not set!")
+    }
+}
+
+test "stopping during the delay takes no picture" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-screen")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = screen_in(dir)?
+        provide { StopAt(std.sys.Clock.now() + 50000000) } {
+            assert settled(look(ready, "{\"delay\":10}")) == "Operation aborted"
+        }
+        assert contents("$dir/ran") == "<missing>"
+    }
+}

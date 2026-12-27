@@ -23,6 +23,11 @@ pub struct ToolContext {
     pub thinking: Thinking = .Off
     /// Whether the model accepts images.
     pub images: bool = false
+    /// Whether the model is reached through a program that keeps its own copy of the conversation on disk.
+    pub kept_elsewhere: bool = false
+    /// Whether the user said yes to this very call. A tool with `Access.Screen` refuses to run without it, so a way
+    /// to call it that forgets to ask gets no picture.
+    pub approved: bool = false
 }
 
 /// Runs tools for the agent core. Another source of tools is a layer that wraps this one

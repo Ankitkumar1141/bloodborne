@@ -1,4 +1,5 @@
-// Ask mode: a call that can change something waits here until the user answers.
+// A call that needs the user's yes waits here until the user answers: in Ask mode what can change something, and in
+// every mode what shows the screen.
 namespace agent
 
 /// Asks the user whether a call may run. Calls that run in parallel ask one after another.
@@ -58,11 +59,11 @@ priv fn Approvals.join(mut a: Approvals) -> str {
     id
 }
 
-priv fn Approvals.look(mut a: Approvals, id: str, key: str) -> Turn {
+priv fn Approvals.look(mut a: Approvals, id: str, key: Option<str>) -> Turn {
     // An earlier answer may have allowed this call while it waited.
-    if a.allowed.contains(key) { return .Answered(true) }
+    if key is .Some(k) && a.allowed.contains(k) { return .Answered(true) }
     if a.answers.remove(id) is .Some(answer) {
-        if answer == .Always { a.allowed.push(key.clone()) }
+        if answer == .Always && key is .Some(k) { a.allowed.push(k.clone()) }
         return .Answered(answer != .No)
     }
     if a.waiting.len() > 0 && a.waiting[0] == id { .Front } else { .Behind }
@@ -80,12 +81,14 @@ pub fn answer_call(desk: std.sync.Shared<std.sync.Mutex<Desk>>, request_id: str,
     }
 }
 
-// What `Always` covers: every edit, this very command, or every call of another tool.
-priv fn allowed_key(call: wire.ToolCall, access: wire.Access) -> str {
+// What `Always` covers: every edit, this very command, or every call of another tool. The screen shows something else
+// each time, so a yes to it covers one picture.
+priv fn allowed_key(call: wire.ToolCall, access: wire.Access) -> Option<str> {
     match access {
-        .Edit => "edit",
-        .Execute => "${call.name} ${call.args}",
-        .Read | .Delegate | .Unverified => call.name.clone(),
+        .Edit => .Some("edit"),
+        .Execute => .Some("${call.name} ${call.args}"),
+        .Read | .Delegate | .Unverified => .Some(call.name.clone()),
+        .Screen => .None,
     }
 }
 
@@ -94,5 +97,6 @@ priv fn always_text(call: wire.ToolCall, access: wire.Access) -> str {
         .Edit => "all file edits",
         .Execute => "this exact command",
         .Read | .Delegate | .Unverified => "every call of ${call.name}",
+        .Screen => "",
     }
 }

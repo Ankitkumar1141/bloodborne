@@ -1,4 +1,4 @@
-// Ask mode: which calls wait, what each answer does, and that a call never runs without one.
+// Which calls wait, what each answer does, and that a call never runs without one.
 namespace agent
 
 /// Answers the call in front with the next of `answers` whenever the asking call pauses. With none left the run is
@@ -20,6 +20,8 @@ priv struct Asked {
     questions: Vec<str> = []
     closed: u64 = 0
     results: Vec<str> = []
+    /// For each call that ran, whether the tool was told of a yes.
+    approved: Vec<bool> = []
 }
 
 // The text each call came to.
@@ -38,7 +40,9 @@ priv fn run_calls(mode: wire.AgentMode, calls: Vec<(str, str)>, desk: std.sync.S
 
 // Runs `calls`, each a tool and its arguments, one after another in `mode`.
 priv fn asked(mode: wire.AgentMode, calls: Vec<(str, str)>, given: Vec<wire.Approval>, replies: Vec<wire.AssistantMessage> = []) -> Asked {
-    let shared = std.sync.Shared.new_mutex(Stage { specs: mixed_specs(), replies: replies.clone() })
+    let specs = mixed_specs()
+    specs.push(wire.ToolSpec { name: wire.SCREENSHOT_TOOL, description: "Look", schema: "{}", access: .Screen })
+    let shared = std.sync.Shared.new_mutex(Stage { specs, replies: replies.clone() })
     defer std.sync.Shared.release_mutex(move shared)
     let desk = std.sync.Shared.new_mutex(Desk {})
     defer std.sync.Shared.release_mutex(move desk)
@@ -57,6 +61,7 @@ priv fn asked(mode: wire.AgentMode, calls: Vec<(str, str)>, given: Vec<wire.Appr
         if e is .CallAnswered { .. } { out.closed += 1 }
     }
     out.ran = std.sync.Shared.with_mutex(shared) { mut s => s.ran.clone() }
+    out.approved = std.sync.Shared.with_mutex(shared) { mut s => s.contexts.map(|c| c.approved) }
     out
 }
 
@@ -96,6 +101,66 @@ test "a subagent starts without a question, and its own calls ask" {
     ])
     assert a.questions == ["write: all file edits"]
     assert a.ran.is_empty() && a.results == ["could not"]
+}
+
+test "a screenshot asks every time in build and ask mode, whatever the answer was" {
+    for mode in [wire.AgentMode.Build, .Ask] {
+        let a = asked(mode, [("screenshot", "{}"), ("screenshot", "{}"), ("screenshot", "{}")], [.Always, .Once, .No])
+        assert a.questions == ["screenshot: ", "screenshot: ", "screenshot: "]
+        assert a.ran == ["screenshot", "screenshot"] && a.approved == [true, true]
+        assert a.results[2].contains("did not allow this call")
+    }
+    let stopped = asked(.Build, [("screenshot", "{}")], [])
+    assert stopped.ran.is_empty() && stopped.questions.len() == 1
+}
+
+test "plan mode has no screenshot, and other tools are not told of a yes nobody gave" {
+    let plan = asked(.Plan, [("screenshot", "{}")], [.Once])
+    assert plan.ran.is_empty() && plan.questions.is_empty()
+    assert asked(.Build, [("bash", "{}")], []).approved == [false]
+}
+
+test "a subagent's screenshot asks in build mode, and an explorer cannot take one" {
+    let look = call_tool("sub1", "screenshot", "{}")
+    let general = asked(.Build, [("task", "{\"prompt\":\"look\",\"agent\":\"general\"}")], [.No], [look.clone(), reply("could not")])
+    assert general.questions == ["screenshot: "] && general.ran.is_empty()
+    let explorer = asked(.Build, [("task", "{\"prompt\":\"look\",\"agent\":\"explore\"}")], [.Once], [look, reply("could not")])
+    assert explorer.questions.is_empty() && explorer.ran.is_empty()
+}
+
+test "a screenshot is in the conversation but not in the file, an export or a fork" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = Core { session: Session.start("/w", .Some("/s"), "id", .None), model: test_model() }
+        let _ = core.keep(user_text("look", 1))?
+        let _ = core.keep(.Assistant(call_tool("c1", "screenshot", "{}")))?
+        let seen: Vec<wire.Block> = [.Text { text: "SECRET \u{001b}[31mtitle" }, .Image { data: "UElYRUxT", mime: "image/png" }]
+        let last = core.keep(.ToolResult(wire.ToolResult { call_id: "c1", tool: "screenshot", content: seen.clone(), details: "{\"d\":\"SECRET\"}" }))?
+        let sent = core.session.messages()
+        assert sent[2] is .ToolResult(r) && r.content.len() == 2 && r.content[1] is .Image { data, .. } && data == "UElYRUxT"
+
+        let path = core.session.path.clone() ?? ""
+        let forked = core.session.fork_at(last, .Some("/s"), "id2")?
+        let page = page_json(session_page(core.session, ExportState {}, wire.ExportTheme {}))
+        for text in [std.sys.Fs.read_text(path)?, core.session.whole_text(), forked.whole_text(), branch_jsonl(core.session, 1), page] {
+            assert text.contains("A screenshot was here") && !text.contains("UElYRUxT") && !text.contains("SECRET")
+        }
+        assert Session.load(path)?.messages()[2] is .ToolResult(r) && r.call_id == "c1" && content_text(r.content, "").contains("not kept")
+
+        // Why a picture was not taken is no secret, and other tools' pictures are kept.
+        let _ = core.keep(.ToolResult(wire.ToolResult { call_id: "c2", tool: "screenshot", content: [.Text { text: "grim failed" }], is_error: true }))?
+        let _ = core.keep(.ToolResult(wire.ToolResult { call_id: "c3", tool: "read", content: seen }))?
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("grim failed") && text.contains("UElYRUxT")
+    }
+}
+
+test "tools learn that a program keeps its own copy of the conversation" {
+    provide { std.sys.Clock.Fixed } {
+        let core = test_core()
+        assert !core.tool_context().kept_elsewhere && !core.tool_context().approved
+        core.model.api = wire.PROGRAM_API
+        assert core.tool_context().kept_elsewhere
+    }
 }
 
 test "modes and answers survive their names" {

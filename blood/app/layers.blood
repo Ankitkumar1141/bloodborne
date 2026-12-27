@@ -63,7 +63,7 @@ pub fn tool_names(a: Args, settings: agent.Settings) -> tools.ToolSelection fail
 }
 
 /// Where and how the tools work.
-pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Setup needs { std.sys.Env } {
+pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Setup needs { std.sys.Env, std.sys.Fs } {
     let c = std.json.Cursor.new(settings.raw)
     let bin_dir = std.sys.Env.var_non_empty("BLOODBORNE_BIN_DIR") ?? std.path.join(place.home, ".local/bin")
     // Read from the user's own file only: a project must not be able to ask for the keys.
@@ -81,5 +81,6 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
         hidden_from_bash: hidden,
         resize_images: settings.resize_images,
         compact: std.sys.Env.var("BLOODBORNE_COMPACT") == .Some("1"),
+        screen: tools.ScreenPrograms { hyprctl: std.sys.which("hyprctl", .BinaryOnly), grim: std.sys.which("grim", .BinaryOnly) },
     }
 }

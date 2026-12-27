@@ -279,8 +279,9 @@ pub enum Event {
     ToolStart(ToolCall)
     ToolUpdate { call_id: str, tool: str, output: str }
     ToolEnd(ToolResult)
-    /// In Ask mode, a call that runs only after a `Command.AnswerCall`. One waits at a time. `always` says what
-    /// the answer `Always` allows.
+    /// A call that runs only after a `Command.AnswerCall`: in Ask mode what can change something, and in every mode what
+    /// shows the screen. One waits at a time. `always` says what the answer `Always` allows; if it is empty there is
+    /// no such answer, and `Always` counts as `Once`.
     CallWaits { request_id: str, call: ToolCall, always: str }
     /// The call no longer waits: it was answered, by this front end or another, or the run was stopped.
     CallAnswered { request_id: str }

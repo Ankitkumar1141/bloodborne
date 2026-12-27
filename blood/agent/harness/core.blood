@@ -20,9 +20,22 @@ pub struct Core {
     pub recovered: bool = false
 }
 
-/// Appends a message to the session and returns its entry id.
+const SCREENSHOT_NOT_KEPT: str = "[A screenshot was here. It is not kept in the session.]"
+
+/// Appends a message to the session and returns its entry id. What a screenshot showed stays in memory for this run and
+/// never reaches the session's text, which is what files, exports and forks are made from.
 pub fn Core.keep(mut c: Core, m: wire.Message) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
-    let json = m.to_json()
+    if m is .ToolResult(r) && r.tool == wire.SCREENSHOT_TOOL && !r.is_error {
+        let stored: wire.Message = .ToolResult(wire.ToolResult { content: [.Text { text: SCREENSHOT_NOT_KEPT }], details: "null", ..r.clone() })
+        let id = c.keep_text(stored.to_json())?
+        let last = c.session.entries.len() - 1
+        c.session.entries[last].kind = .Chat(m.clone())
+        return id
+    }
+    c.keep_text(m.to_json())?
+}
+
+priv fn Core.keep_text(mut c: Core, json: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
     c.session.append("message") { mut w =>
         w.key("message")
         w.raw(json) ?? w.null()
@@ -34,6 +47,7 @@ pub fn Core.tool_context(c: Core) -> wire.ToolContext {
     wire.ToolContext {
         session_id: c.session.header.id.clone(), session_path: c.session.path.clone(),
         provider: c.model.provider.clone(), model: c.model.id.clone(), thinking: c.thinking, images: c.model.images,
+        kept_elsewhere: c.model.api == wire.PROGRAM_API,
     }
 }
 
