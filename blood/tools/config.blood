@@ -24,7 +24,7 @@ pub struct Setup {
     pub compact: bool = false
     /// The model of the conversation if it cannot see images, else "". Set for each call.
     pub blind_model: str = ""
-    /// The programs behind the `screenshot` tool.
+    /// The programs behind the desktop tools.
     pub screen: ScreenPrograms = ScreenPrograms {}
     /// See `wire.ToolContext`. Both are set for each call.
     pub approved: bool = false

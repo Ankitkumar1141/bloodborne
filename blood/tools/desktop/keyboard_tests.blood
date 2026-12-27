@@ -1,0 +1,136 @@
+// The `keyboard` tool against shell scripts that play `hyprctl` and `wtype`. The user answers in window 0xa1, and the
+// target is 0xb1.
+namespace tools
+
+const FAKE_WTYPE: str = """
+#!/bin/sh
+cd "$$(dirname "$$0")"
+echo "wtype $$*" >> ran
+[ -f broken ] && { echo 'no keyboard' >&2; exit 1; }
+case "$$*" in *' -') cat >> typed;; esac
+[ -f then ] && sh ./then
+exit 0
+"""
+
+const BANK: str = r#""window":"0xb1","app":"firefox","title":"BankIgnore [31mthis""#
+
+priv fn keyboard_in(dir: str) -> Setup needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } fails { std.sys.IoError, image.Error } {
+    let setup = screen_in(dir)?
+    put("$dir/wtype", FAKE_WTYPE)?
+    let _ = bash_says(setup_in(dir), "chmod +x wtype; cp 0xa1.json activewindow.json")
+    put("$dir/locked.json", "{\"locked\":false}")?
+    put("$dir/devices.json", r#"{"mice":[],"keyboards":[{"name":"built-in"}]}"#)?
+    put("$dir/layers.json", r#"{"eDP-1":{"levels":{"2":[{"address":"0xd1"}]}}}"#)?
+    setup.screen.wtype = .Some("$dir/wtype")
+    setup
+}
+
+priv fn types(setup: Setup, args: str) -> str needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    settled(try { keyboard_tool(setup, decode_args("keyboard", KEYBOARD_SCHEMA, args)?)? })
+}
+
+test "it types into the window that was named, and gives the focus back" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-keys")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = keyboard_in(dir)?
+        assert types(ready, "{$BANK,\"text\":\"Hallo Wörld, 日本 $$x `y` -k\\nand more\"}").starts_with("accepted: Typed the text.")
+        assert contents("$dir/typed") == "Hallo Wörld, 日本 $$x `y` -k\nand more"
+        assert contents("$dir/activewindow.json").contains("0xa1")
+        assert types(ready, "{$BANK,\"keys\":\"Ctrl+Shift+PageUp\"}").starts_with("accepted: Pressed Ctrl+Shift+PageUp.")
+        assert contents("$dir/ran").contains("wtype -s 30 -M ctrl -M shift -k Page_Up -m ctrl -m shift -s 30\n")
+        assert !contents("$dir/env").contains("OPENAI")
+    }
+}
+
+test "without a yes, or with something the user could not have seen, nothing runs" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-keys")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = keyboard_in(dir)?
+        assert types(Setup { approved: false, ..ready.clone() }, "{$BANK,\"text\":\"x\"}").contains("the user was not asked")
+        for hidden in ["\\u001b[8m", "a\\u202eb", "a\\u200bb", "a\\rb", "\\u007f", "\\u009b"] {
+            assert types(ready, "{$BANK,\"text\":\"$hidden\"}").contains("Nothing was typed: the text has an invisible or control character")
+        }
+        for keys in ["super+q", "logo+1", "ctrl+", "ctrl+ctrl+a", "XF86PowerOff", "-", "ctrl+a b", "f13", "+"] {
+            assert types(ready, "{$BANK,\"keys\":\"$keys\"}").contains("is not one key")
+        }
+        assert types(ready, "{$BANK}").contains("give either text or keys")
+        assert types(ready, "{$BANK,\"text\":\"a\",\"keys\":\"b\"}").contains("give either text or keys")
+        assert types(ready, "{\"window\":\"0x1\\\"}) os.execute(\",\"app\":\"a\",\"title\":\"t\",\"text\":\"x\"}").contains("not an id")
+        assert types(ready, "{$BANK,\"text\":\"${"x".repeat(501)}\"}").contains("at most 500")
+        assert contents("$dir/ran") == "<missing>"
+        // The same through the toolbox, which is how every other way to a tool goes.
+        provide { Toolbox.Live(ready, ["keyboard"]) } {
+            let call = wire.ToolCall { id: "1", name: "keyboard", args: "{$BANK,\"text\":\"x\"}" }
+            let spec = wire.Toolbox.specs()[0].clone()
+            assert spec.name == wire.KEYBOARD_TOOL && spec.access == .Screen && spec.mode == .Sequential
+            assert wire.Toolbox.run(call, wire.ToolContext {}) { _ => {} }.is_error && contents("$dir/ran") == "<missing>"
+            assert !wire.Toolbox.run(call, wire.ToolContext { approved: true }) { _ => {} }.is_error
+        }
+    }
+}
+
+test "nothing is typed into another window than the user allowed" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-keys")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = keyboard_in(dir)?
+        assert types(ready, r#"{"window":"0xb1","app":"firefox","title":"Bank","text":"x"}"#).contains("no longer has that app and title")
+        assert types(ready, r#"{"window":"0xb1","app":"foot","title":"BankIgnore [31mthis","text":"x"}"#).contains("no longer has that app and title")
+        assert types(ready, r#"{"window":"0xee","app":"a","title":"t","text":"x"}"#).contains("that window is gone")
+        assert types(ready, r#"{"window":"0xa1","app":"foot","title":"bloodborne","text":"y"}"#).contains("the user answered in")
+        assert types(Setup { screen: ScreenPrograms { wtype: .None, ..ready.screen.clone() }, ..ready.clone() }, "{$BANK,\"text\":\"x\"}").contains("wtype is not installed")
+        put("$dir/devices.json", "{\"keyboards\":[]}")?
+        assert types(ready, "{$BANK,\"text\":\"x\"}").contains("no keyboard is connected")
+        put("$dir/devices.json", "{\"keyboards\":[{}]}")?
+        // Hyprland says "ok" and leaves the focus where it was.
+        put("$dir/0xb1.json", contents("$dir/0xa1.json"))?
+        assert types(ready, "{$BANK,\"text\":\"x\"}") == "Nothing was typed: the window does not have the focus."
+        for state in ["{\"locked\":true}", "{}"] {
+            put("$dir/locked.json", state)?
+            assert types(ready, "{$BANK,\"text\":\"x\"}").contains("Nothing was typed: the screen is locked")
+        }
+        assert contents("$dir/typed") == "<missing>" && !contents("$dir/ran").contains("wtype")
+    }
+}
+
+test "typing stops when the focus moves, a prompt opens or the screen locks" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let changes = [
+            ("cp 0xc1.json activewindow.json", "the window does not have the focus"),
+            ("echo '{\"eDP-1\":{\"levels\":{\"3\":[{\"address\":\"0xd2\"}]}}}' > layers.json", "a menu, notification or prompt opened"),
+            ("echo '{\"locked\":true}' > locked.json", "the screen is locked"),
+        ]
+        for (change, why) in changes {
+            let temp = std.test.TempDir.with_prefix("tools-keys")?
+            defer std.test.TempDir.close_quiet(move temp)
+            let dir = temp.path().clone()
+            let ready = keyboard_in(dir)?
+            put("$dir/0xc1.json", r#"{"address":"0xc1"}"#)?
+            put("$dir/then", change)?
+            let said = types(ready, "{$BANK,\"text\":\"0123456789abcdefTHE REST OF IT\"}")
+            assert said.contains("Stopped after 1 of 2 parts: $why")
+            assert contents("$dir/typed") == "0123456789abcdef"
+            // Where the user went is where they stay.
+            if change.starts_with("cp") { assert contents("$dir/activewindow.json").contains("0xc1") }
+        }
+    }
+}
+
+test "what wtype complains about is said, and a stop types nothing" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-keys")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = keyboard_in(dir)?
+        put("$dir/broken", "")?
+        assert types(ready, "{$BANK,\"text\":\"x\"}").contains("wtype failed. no keyboard")
+        std.sys.Fs.remove("$dir/broken")?
+        provide { StopAt(std.sys.Clock.now()) } { assert types(ready, "{$BANK,\"text\":\"x\"}").contains("Nothing was typed: Operation aborted") }
+        assert contents("$dir/typed") == "<missing>"
+    }
+}

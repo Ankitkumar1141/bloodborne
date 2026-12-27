@@ -52,7 +52,9 @@ test "the VM tool is off until it is asked for" {
     assert picked(ToolFlags { tools: .Some(["+blood"]), exclude: ["blood"] }) == STANDARD
 }
 
-test "the screenshot tool is off until it is asked for" {
+test "the desktop tools are off until they are asked for" {
+    assert !picked(ToolFlags {}).contains("keyboard") && !picked(listed(["+screenshot"])).contains("keyboard")
+    assert picked(listed(["+keyboard"])).contains("keyboard")
     assert !picked(ToolFlags {}).contains("screenshot")
     assert picked(listed(["+screenshot"])) == "$STANDARD_WITHOUT_SCOUT screenshot blood_scout"
     assert picked(setting(["+screenshot"])) == "$STANDARD_WITHOUT_SCOUT screenshot blood_scout"

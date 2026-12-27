@@ -102,6 +102,13 @@ test "the whole call is shown, or how much of it is not" {
     assert call_text("server_tool", "{\"a\":2}", 9) == "{\"a\":2}"
 }
 
+test "what would be typed is shown with its window, and enter and tab can be seen" {
+    let args = "{\"window\":\"0xb1\",\"app\":\"foot\",\"title\":\"notes\",\"text\":\"a\\tb\\n\"}"
+    let shown = call_text("keyboard", args, 9)
+    assert shown.starts_with("Into the window \"notes\" of foot:|a⇥b⏎|⏎ presses Enter, which may send or run|it.|")
+    assert call_text("keyboard", "{\"app\":\"foot\",\"title\":\"n\",\"keys\":\"ctrl+s\"}", 9).contains("|Press ctrl+s|")
+}
+
 test "the question is drawn with the command and the three answers" {
     let ui = ready_ui()
     let _ = ui.event(waiting("bash", "{\"command\":\"make install\"}"))

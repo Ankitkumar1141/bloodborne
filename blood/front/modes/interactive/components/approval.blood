@@ -45,6 +45,7 @@ priv fn asking_title(call: wire.ToolCall) -> str {
         "bash" => "Run this command?",
         "edit" | "write" => "Change this file?",
         "screenshot" => "Show the model your screen?",
+        "keyboard" => "Type this for you?",
         _ => "Allow ${safe_one(call.name)}?",
     }
 }
@@ -87,7 +88,17 @@ priv fn asking_text(call: wire.ToolCall) -> Vec<(str, Tok)> {
             // The model may send the number as text, which the tool takes too.
             let delay = safe_one(if args.get_view("delay") is .Some(d) && !d.is_null() { d.as_str() ?? d.encode() } else { "0" })
             let when = if delay == "0" { "now" } else { "$delay seconds after you allow it" }
-            out.push(("Takes one picture of the whole focused monitor $when, and sends it with the title of the active window to the company behind the current model. The session file does not keep the picture, but it does keep what the model says about it.", .Text))
+            out.push(("Takes one picture of the whole focused monitor $when, and sends it with the names of the windows on it to the company behind the current model. The session file does not keep the picture, but it does keep what the model says about it.", .Text))
+        }
+        "keyboard" => {
+            // The tool refuses characters that cannot be seen here, and a window that has another app or title.
+            out.push(("Into the window \"${safe_one(text_arg(args, "title"))}\" of ${safe_one(text_arg(args, "app"))}:", .Text))
+            // Marked before anything is made safe to draw, which turns tabs into spaces.
+            let text = (if args.get_view("text") is .Some(t) { t.as_str() ?? "" } else { "" }).replace("\t", "⇥").replace("\n", "⏎\n")
+            if !text.is_empty() { out.push((safe(text).trim_end(), .ToolDiffAdded)) }
+            if !text_arg(args, "keys").is_empty() { out.push(("Press ${safe_one(text_arg(args, "keys"))}", .ToolDiffAdded)) }
+            if text.contains("\n") { out.push(("⏎ presses Enter, which may send or run it.", .Warning)) }
+            out.push(("The session file keeps this text and the window's title.", .Muted))
         }
         _ => {}
     }

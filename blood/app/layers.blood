@@ -81,6 +81,6 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
         hidden_from_bash: hidden,
         resize_images: settings.resize_images,
         compact: std.sys.Env.var("BLOODBORNE_COMPACT") == .Some("1"),
-        screen: tools.ScreenPrograms { hyprctl: std.sys.which("hyprctl", .BinaryOnly), grim: std.sys.which("grim", .BinaryOnly) },
+        screen: tools.ScreenPrograms { hyprctl: std.sys.which("hyprctl", .BinaryOnly), grim: std.sys.which("grim", .BinaryOnly), wtype: std.sys.which("wtype", .BinaryOnly) },
     }
 }

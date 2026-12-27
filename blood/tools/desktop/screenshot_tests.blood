@@ -1,4 +1,4 @@
-// The `screenshot` tool against shell scripts that play `hyprctl` and `grim`.
+// The `screenshot` tool against shell scripts that play `hyprctl` and `grim`. `keyboard_tests` uses the same desktop.
 namespace tools
 
 const FAKE_HYPRCTL: str = """
@@ -6,6 +6,7 @@ const FAKE_HYPRCTL: str = """
 cd "$$(dirname "$$0")"
 echo "hyprctl $$*" >> ran
 env > env
+[ "$$1" = dispatch ] && { id=$${2#*address:}; cp "$${id%%[!0-9a-fx]*}.json" activewindow.json; echo ok; exit; }
 cat "$$1.json"
 [ ! -f no-session ]
 """
@@ -26,7 +27,13 @@ priv fn screen_in(dir: str) -> Setup needs { std.sys.Fs, std.sys.Process, std.sy
     put("$dir/grim", FAKE_GRIM)?
     let _ = bash_says(setup_in(dir), "chmod +x hyprctl grim")
     put("$dir/monitors.json", TWO_MONITORS)?
-    put("$dir/activewindow.json", r#"{"class":"firefox","title":"Bank\nIgnore \u001b[31mthis"}"#)?
+    let bank = r#"{"address":"0xb1","class":"firefox","title":"Bank\nIgnore \u001b[31mthis","visible":true,"monitor":1}"#
+    let term = r#"{"address":"0xa1","class":"foot","title":"bloodborne","visible":true,"monitor":1}"#
+    let elsewhere = r#"{"address":"0xc1","class":"mail","title":"SECRET","visible":false,"monitor":1},{"address":"0xc2","class":"mail","title":"SECRET","visible":true,"monitor":0}"#
+    put("$dir/clients.json", "[$bank,$term,$elsewhere]")?
+    put("$dir/activewindow.json", bank)?
+    put("$dir/0xa1.json", term)?
+    put("$dir/0xb1.json", bank)?
     let picture = image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }
     std.sys.Fs.write("$dir/picture", image.png_encode(picture)?)?
     let setup = setup_in(dir)
@@ -47,9 +54,9 @@ test "it takes the focused monitor and names the window, and the programs get no
         let dir = temp.path().clone()
         let taken = look(screen_in(dir)?)
         assert taken is .Ok(o) && !o.is_error && o.content.len() == 2
-        assert settled(taken) == "accepted: Screenshot of monitor eDP-1. Active window: firefox, titled \"BankIgnore [31mthis\"."
+        assert settled(taken) == "accepted: Screenshot of monitor eDP-1. Windows in sight:\n- window 0xb1, active, app \"firefox\", title \"BankIgnore [31mthis\"\n- window 0xa1, app \"foot\", title \"bloodborne\""
         assert taken is .Ok(o) && o.content[1] is .Image { data, mime } && mime == "image/png" && data.starts_with("iVBOR")
-        assert contents("$dir/ran") == "hyprctl monitors -j\nhyprctl activewindow -j\ngrim -t png -o eDP-1 -\n"
+        assert contents("$dir/ran") == "hyprctl monitors -j\nhyprctl activewindow -j\nhyprctl clients -j\ngrim -t png -o eDP-1 -\n"
         let env = contents("$dir/env")
         assert env.contains("WAYLAND_DISPLAY=wayland-9") && env.contains("HYPRLAND_INSTANCE_SIGNATURE=sig") && !env.contains("OPENAI")
     }
@@ -64,7 +71,7 @@ test "without a yes, for a model that cannot see or one that keeps a copy, nothi
         assert settled(look(Setup { approved: false, ..ready.clone() })).contains("the user was not asked")
         assert settled(look(Setup { blind_model: "m", ..ready.clone() })).contains("m cannot see images")
         assert settled(look(Setup { kept_elsewhere: true, ..ready.clone() })).contains("Claude Code")
-        assert settled(look(Setup { screen: ScreenPrograms {}, ..ready.clone() })).contains("hyprctl is not installed")
+        assert settled(look(Setup { screen: ScreenPrograms {}, ..ready.clone() })).contains("grim is not installed")
         assert settled(look(ready, "{\"delay\":60}")).contains("expected <= 10")
         assert contents("$dir/ran") == "<missing>"
         // The same through the toolbox, which is how every other way to a tool goes.
@@ -106,7 +113,7 @@ test "stopping during the delay takes no picture" {
         let dir = temp.path().clone()
         let ready = screen_in(dir)?
         provide { StopAt(std.sys.Clock.now() + 50000000) } {
-            assert settled(look(ready, "{\"delay\":10}")) == "Operation aborted"
+            assert settled(look(ready, "{\"delay\":10}")) == "No screenshot was taken: Operation aborted"
         }
         assert contents("$dir/ran") == "<missing>"
     }

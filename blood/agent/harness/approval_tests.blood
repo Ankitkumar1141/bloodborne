@@ -41,7 +41,7 @@ priv fn run_calls(mode: wire.AgentMode, calls: Vec<(str, str)>, desk: std.sync.S
 // Runs `calls`, each a tool and its arguments, one after another in `mode`.
 priv fn asked(mode: wire.AgentMode, calls: Vec<(str, str)>, given: Vec<wire.Approval>, replies: Vec<wire.AssistantMessage> = []) -> Asked {
     let specs = mixed_specs()
-    specs.push(wire.ToolSpec { name: wire.SCREENSHOT_TOOL, description: "Look", schema: "{}", access: .Screen })
+    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL] { specs.push(wire.ToolSpec { name: name.clone(), description: "Desktop", schema: "{}", access: .Screen }) }
     let shared = std.sync.Shared.new_mutex(Stage { specs, replies: replies.clone() })
     defer std.sync.Shared.release_mutex(move shared)
     let desk = std.sync.Shared.new_mutex(Desk {})
@@ -103,20 +103,22 @@ test "a subagent starts without a question, and its own calls ask" {
     assert a.ran.is_empty() && a.results == ["could not"]
 }
 
-test "a screenshot asks every time in build and ask mode, whatever the answer was" {
-    for mode in [wire.AgentMode.Build, .Ask] {
-        let a = asked(mode, [("screenshot", "{}"), ("screenshot", "{}"), ("screenshot", "{}")], [.Always, .Once, .No])
-        assert a.questions == ["screenshot: ", "screenshot: ", "screenshot: "]
-        assert a.ran == ["screenshot", "screenshot"] && a.approved == [true, true]
-        assert a.results[2].contains("did not allow this call")
+test "a desktop tool asks every time in build and ask mode, whatever the answer was" {
+    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL] {
+        for mode in [wire.AgentMode.Build, .Ask] {
+            let a = asked(mode, [(name.clone(), "{}"), (name.clone(), "{}"), (name.clone(), "{}")], [.Always, .Once, .No])
+            assert a.questions == ["$name: ", "$name: ", "$name: "]
+            assert a.ran == [name.clone(), name.clone()] && a.approved == [true, true]
+            assert a.results[2].contains("did not allow this call")
+        }
+        let stopped = asked(.Build, [(name.clone(), "{}")], [])
+        assert stopped.ran.is_empty() && stopped.questions.len() == 1
+        let plan = asked(.Plan, [(name.clone(), "{}")], [.Once])
+        assert plan.ran.is_empty() && plan.questions.is_empty()
     }
-    let stopped = asked(.Build, [("screenshot", "{}")], [])
-    assert stopped.ran.is_empty() && stopped.questions.len() == 1
 }
 
-test "plan mode has no screenshot, and other tools are not told of a yes nobody gave" {
-    let plan = asked(.Plan, [("screenshot", "{}")], [.Once])
-    assert plan.ran.is_empty() && plan.questions.is_empty()
+test "other tools are not told of a yes nobody gave" {
     assert asked(.Build, [("bash", "{}")], []).approved == [false]
 }
 

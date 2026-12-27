@@ -50,12 +50,15 @@ pub enum Access {
     Delegate
     /// Comes from outside this program, which cannot tell what it does.
     Unverified
-    /// Sends what is on the user's screen to the model.
+    /// Sends what is on the user's screen to the model, or types there.
     Screen
 }
 
 /// The name of the tool that takes a picture of the screen.
 pub const SCREENSHOT_TOOL: str = "screenshot"
+
+/// The name of the tool that types into a window.
+pub const KEYBOARD_TOOL: str = "keyboard"
 
 /// Whether a tool with this access may run in `mode`. Everything that offers or runs a tool asks here.
 pub fn Access.allowed_in(a: Access, mode: AgentMode) -> bool {

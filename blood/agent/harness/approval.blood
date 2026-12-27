@@ -82,7 +82,7 @@ pub fn answer_call(desk: std.sync.Shared<std.sync.Mutex<Desk>>, request_id: str,
 }
 
 // What `Always` covers: every edit, this very command, or every call of another tool. The screen shows something else
-// each time, so a yes to it covers one picture.
+// each time, so a yes to it covers one picture, or one text typed.
 priv fn allowed_key(call: wire.ToolCall, access: wire.Access) -> Option<str> {
     match access {
         .Edit => .Some("edit"),

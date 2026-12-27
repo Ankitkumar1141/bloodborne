@@ -130,8 +130,8 @@ pub layer AgentToolbox(mode: wire.AgentMode, cfg: SubagentConfig): wire.Toolbox
 // A tool that is not declared can do anything, as far as this program knows.
 priv fn run_if_approved(mode: wire.AgentMode, call: wire.ToolCall, context: wire.ToolContext, on: str -> ()) -> wire.ToolOutcome
     needs { wire.Toolbox, Approver } {
-    // Outside Ask mode only the screenshot waits. It goes by name, because listing the specs waits for a running MCP call.
-    if mode == .Ask || call.name == wire.SCREENSHOT_TOOL {
+    // Outside Ask mode only the desktop tools wait. They go by name, because listing the specs waits for a running MCP call.
+    if mode == .Ask || call.name == wire.SCREENSHOT_TOOL || call.name == wire.KEYBOARD_TOOL {
         let access: wire.Access = .Unverified
         for t in wire.Toolbox.specs() { if t.name == call.name { access = t.access } }
         if access.waits_in(mode) {
