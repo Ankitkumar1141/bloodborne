@@ -1,6 +1,6 @@
 # Bloodborne in Blood
 
-A native port of [Pi](https://pi.dev) v1.9.1 ([`earendil-works/pi`](https://github.com/earendil-works/pi)) written in the [Blood](https://blood-lang.org/) programming language ([`anomalyco/blood`](https://github.com/anomalyco/blood), toolchain v0.0.19). It builds to one standalone executable with no Node at run time. Upstream Pi's TypeScript remains the reference implementation. Paths here that start with `packages/`, `coding-agent/` or `apps/` are in [Pi v1.9.1](https://github.com/earendil-works/pi/tree/v1.9.1); `compiler/` and `blood-*.ts` are the earlier fork, at tag [`v0.2.0`](https://github.com/sxnzs/bloodborne/tree/v0.2.0).
+A native port of [Pi](https://pi.dev) v1.9.1 ([`earendil-works/pi`](https://github.com/earendil-works/pi)) written in the [Blood](https://blood-lang.org/) programming language ([`anomalyco/blood`](https://github.com/anomalyco/blood), toolchain v0.0.24). It builds to one standalone executable with no Node at run time. Upstream Pi's TypeScript remains the reference implementation. Paths here that start with `packages/`, `coding-agent/` or `apps/` are in [Pi v1.9.1](https://github.com/earendil-works/pi/tree/v1.9.1); `compiler/` and `blood-*.ts` are the earlier fork, at tag [`v0.2.0`](https://github.com/sxnzs/bloodborne/tree/v0.2.0).
 
 ## Packages
 

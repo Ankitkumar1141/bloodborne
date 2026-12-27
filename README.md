@@ -32,7 +32,7 @@ blood build app --release -o out/bloodborne
 ./out/bloodborne
 ```
 
-Building needs the [Blood toolchain](https://blood-lang.org/) (v0.0.19). At run time, the binary calls `/usr/bin/curl` for model requests and looks for `bgrep`, `bfd`, `bdu`, `bjq`, and `bawk` in `~/.local/bin` or `BLOODBORNE_BIN_DIR`. See [`blood/README.md`](blood/README.md#what-the-binary-needs-at-run-time) for details.
+Building needs the [Blood toolchain](https://blood-lang.org/) (v0.0.24). At run time, the binary calls `/usr/bin/curl` for model requests and looks for `bgrep`, `bfd`, `bdu`, `bjq`, and `bawk` in `~/.local/bin` or `BLOODBORNE_BIN_DIR`. See [`blood/README.md`](blood/README.md#what-the-binary-needs-at-run-time) for details.
 
 Inside a session, run `/login` to connect a provider. Here are a few common commands:
 
