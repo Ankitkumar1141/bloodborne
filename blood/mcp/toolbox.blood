@@ -295,7 +295,9 @@ priv fn tool_allowed(mgr: Manager, name: str) -> bool {
             if entry[1..] == name { allowed = entry.starts_with("+") }
         } else if matches_tool_pattern(entry, name) { return true }
     }
-    modifiers && allowed
+    if modifiers { return allowed }
+    // Without `tool_search` the model could not reach the MCP tools on the list that are not declared directly.
+    name == TOOL_SEARCH_NAME && !deferred_tools(mgr).is_empty()
 }
 
 priv fn find_slot(mgr: Manager, full_name: str) -> Option<(u64, str)> {
