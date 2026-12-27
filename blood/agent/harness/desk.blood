@@ -62,9 +62,9 @@ pub layer DeskHost(desk: std.sync.Shared<std.sync.Mutex<Desk>>, events: std.sync
 
 // One message at a time unless the settings say to send them together.
 priv fn take(mut queue: Vec<Queued>, all: bool) -> Vec<Queued> {
-    let out: Vec<Queued> = []
-    while !queue.is_empty() && (all || out.is_empty()) { out.push(queue.remove(0) ?? Queued { text: "" }) }
-    out
+    if all { return std.mem.take(mut queue) }
+    let first = queue.remove(0) ?? return []
+    [first]
 }
 
 priv fn texts_of(queue: Vec<Queued>) -> Vec<str> {
@@ -106,8 +106,8 @@ pub fn job_added(desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.
 pub fn job_done(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Option<Queued> {
     std.sync.Shared.with_mutex(desk) { mut d =>
         if !d.abort {
-            if !d.steering.is_empty() { return .Some(d.steering.remove(0) ?? Queued { text: "" }) }
-            if !d.follow_up.is_empty() { return .Some(d.follow_up.remove(0) ?? Queued { text: "" }) }
+            if (try d.steering.remove(0)) is .Ok(message) { return .Some(message) }
+            if (try d.follow_up.remove(0)) is .Ok(message) { return .Some(message) }
         }
         d.jobs -= 1
         d.abort = false

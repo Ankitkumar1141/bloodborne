@@ -24,8 +24,10 @@ priv struct ServerSlot {
     tools: Vec<DiscoveredTool> = [],
     instructions: str = "",
     has_resources: bool = false,
+    /// Whether it connected at startup, so its tools are known. They stay on offer while `conn` is lost.
     connected: bool = false,
     error: str = "",
+    /// `.None` after the connection was lost; the next call connects again.
     conn: Option<McpClient> = .None,
 }
 
@@ -90,6 +92,7 @@ pub fn Manager.notices(mgr: Manager) -> Vec<str> {
 
 /// Short system prompt section listing connected MCP servers with indirect tools.
 pub fn Manager.prompt_summary(mgr: Manager) -> str {
+    if !tool_allowed(mgr, TOOL_SEARCH_NAME) { return "" }
     let lines: Vec<str> = []
     for slot in mgr.slots {
         if !slot.config.enabled || !slot.connected { continue }
@@ -169,6 +172,9 @@ pub layer Toolbox.Mcp(
         // Other tools stay off the manager's lock, so parallel calls and subagents do not wait for each other.
         if !is_mcp_call(call.name) { return wire.Toolbox.run(call, context, on) }
         std.sync.Shared.with_mutex(manager) { mut mgr =>
+            // The user may have aborted while this call waited for the lock.
+            if wire.Abort.requested() { return tool_error("Operation aborted") }
+            if !tool_allowed(mgr, call.name) { return tool_error("MCP tool ${call.name} not found") }
             if call.name == TOOL_SEARCH_NAME {
                 let outcome = run_tool_search(deferred_tools(mgr), mut mgr.loaded, call.args)
                 let updated = declared_mcp_specs(mgr)
@@ -208,8 +214,10 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
         }
     }
     // Searching changes nothing, but a mode that keeps only readers has no use for it when it cannot find one.
-    if need_search { out.push(tool_search_spec(if finds_readers { .Read } else { .Unverified })) }
-    if need_resources {
+    if need_search && tool_allowed(mgr, TOOL_SEARCH_NAME) {
+        out.push(tool_search_spec(if finds_readers { .Read } else { .Unverified }))
+    }
+    if need_resources && tool_allowed(mgr, LIST_RESOURCES_TOOL) {
         out.push(wire.ToolSpec {
             name: LIST_RESOURCES_TOOL.clone(),
             description: "List resources offered by connected MCP servers.",
@@ -217,6 +225,8 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
             access: .Read,
             snippet: "List MCP server resources",
         })
+    }
+    if need_resources && tool_allowed(mgr, LIST_RESOURCE_TEMPLATES_TOOL) {
         out.push(wire.ToolSpec {
             name: LIST_RESOURCE_TEMPLATES_TOOL.clone(),
             description: "List resource URI templates offered by connected MCP servers.",
@@ -224,6 +234,8 @@ priv fn declared_mcp_specs(mgr: Manager) -> Vec<wire.ToolSpec> {
             access: .Read,
             snippet: "List MCP resource templates",
         })
+    }
+    if need_resources && tool_allowed(mgr, READ_RESOURCE_TOOL) {
         out.push(wire.ToolSpec {
             name: READ_RESOURCE_TOOL.clone(),
             description: "Read a resource from a connected MCP server by server name and URI.",
@@ -270,19 +282,25 @@ priv fn server_summary(slot: ServerSlot) -> str {
 }
 
 priv fn tool_allowed(mgr: Manager, name: str) -> bool {
-    if mgr.allow_mcp is .Some(patterns) {
-        let ok = false
-        for p in patterns { if matches_tool_pattern(p, name) { ok = true } }
-        if !ok { return false }
-    }
     for ex in mgr.exclude {
         if matches_tool_pattern(ex, name) { return false }
     }
-    true
+    let .Some(entries) = mgr.allow_mcp else { return true }
+    // The CLI accepts either patterns or a sequence of exact +name and -name changes.
+    let modifiers = false
+    let allowed = true
+    for entry in entries {
+        if entry.starts_with("+") || entry.starts_with("-") {
+            modifiers = true
+            if entry[1..] == name { allowed = entry.starts_with("+") }
+        } else if matches_tool_pattern(entry, name) { return true }
+    }
+    if modifiers { return allowed }
+    // Without `tool_search` the model could not reach the MCP tools on the list that are not declared directly.
+    name == TOOL_SEARCH_NAME && !deferred_tools(mgr).is_empty()
 }
 
 priv fn find_slot(mgr: Manager, full_name: str) -> Option<(u64, str)> {
-    if !tool_allowed(mgr, full_name) { return .None }
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled { continue }
         for t in mgr.slots[i].tools {
@@ -294,7 +312,30 @@ priv fn find_slot(mgr: Manager, full_name: str) -> Option<(u64, str)> {
     .None
 }
 
+// Takes the server's connection out for one call, connecting once if it was lost.
+priv fn take_conn(mut mgr: Manager, idx: u64) -> std.Result<McpClient, str>
+    needs { ai.Transport, std.sys.Process, std.sys.Clock, wire.Abort } {
+    let taken = std.mem.replace(mut mgr.slots[idx].conn, .None)
+    match move taken {
+        .Some(c) => .Ok(move c),
+        .None => {
+            let reconnected = connect_server(mgr.slots[idx].config.clone(), mgr.version, mgr.inherited_env)
+            if !reconnected.connected {
+                let msg = "MCP server \"${mgr.slots[idx].config.name}\": ${reconnected.error}"
+                reconnected.close()
+                return .Err(msg)
+            }
+            .Ok(move reconnected)
+        }
+    }
+}
+
+// Keeps the connection for the next call, unless this one lost it.
 priv fn put_conn(mut slot: Option<McpClient>, move c: McpClient) needs { ai.Transport, std.sys.Process } {
+    if !c.connected {
+        c.close()
+        return
+    }
     let prev = std.mem.replace(mut slot, .Some(move c))
     match move prev {
         .Some(old) => old.close(),
@@ -307,18 +348,10 @@ priv fn run_mcp_tool(mut mgr: Manager, call: wire.ToolCall) -> wire.ToolOutcome
     let .Some((idx, raw_name)) = find_slot(mgr, call.name) else {
         return tool_error("MCP tool ${call.name} not found")
     }
-    let taken = std.mem.replace(mut mgr.slots[idx].conn, .None)
+    let taken = take_conn(mut mgr, idx)
     let client = match move taken {
-        .Some(c) => move c,
-        .None => {
-            let reconnected = connect_server(mgr.slots[idx].config.clone(), mgr.version, mgr.inherited_env)
-            if !reconnected.connected {
-                let msg = "MCP server \"${mgr.slots[idx].config.name}\": ${reconnected.error}"
-                reconnected.close()
-                return tool_error(msg)
-            }
-            move reconnected
-        }
+        .Ok(c) => move c,
+        .Err(msg) => return tool_error(msg),
     }
     let (c2, out) = client.call_tool(raw_name, call.args, mgr.tmp_dir)
     put_conn(mut mgr.slots[idx].conn, move c2)
@@ -333,16 +366,22 @@ priv fn run_list_resources(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     let cursor = mgr_member(args, "cursor").as_str()
     let all: Vec<DiscoveredResource> = []
     let next_cursor: Option<str> = .None
+    let lost: Vec<str> = []
     let matched = 0u64
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled || !mgr.slots[i].connected || !mgr.slots[i].has_resources { continue }
         if mgr.slots[i].config.exposures.server == .Hidden { continue }
         if wanted is .Some(name) && mgr.slots[i].config.name != name { continue }
         matched += 1
-        let taken = std.mem.replace(mut mgr.slots[i].conn, .None)
+        // Connecting can take the whole time limit, so a list over all servers leaves that to a call that names one.
+        if wanted.is_none() && mgr.slots[i].conn.is_none() {
+            lost.push(mgr.slots[i].config.name.clone())
+            continue
+        }
+        let taken = take_conn(mut mgr, i)
         let failed: Option<str> = .None
         match move taken {
-            .Some(client) => {
+            .Ok(client) => {
                 let (c2, res) = client.list_resources(if wanted.is_some() { cursor.clone() } else { .None })
                 put_conn(mut mgr.slots[i].conn, move c2)
                 match res {
@@ -353,9 +392,10 @@ priv fn run_list_resources(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
                     .Err(msg) => if wanted.is_some() { failed = .Some(msg) },
                 }
             }
-            .None => {}
+            .Err(msg) => if wanted.is_some() { failed = .Some(msg) },
         }
         if failed is .Some(msg) { return tool_error(msg) }
+        if mgr.slots[i].conn.is_none() { lost.push(mgr.slots[i].config.name.clone()) }
     }
     if wanted is .Some(name) && matched == 0 { return tool_error("MCP server \"$name\" has no resources") }
     let w = std.json.Writer.new()
@@ -374,6 +414,9 @@ priv fn run_list_resources(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     }
     w.end_array()
     if next_cursor is .Some(c) { w.field_str("nextCursor", c) }
+    if !lost.is_empty() {
+        w.field_str("note", "Not connected: ${std.text.join(lost, ", ")}. Give one as `server` to connect to it again.")
+    }
     w.end_object()
     wire.ToolOutcome { content: [.Text { text: w.finish() }] }
 }
@@ -386,16 +429,22 @@ priv fn run_list_templates(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     let cursor = mgr_member(args, "cursor").as_str()
     let all: Vec<DiscoveredTemplate> = []
     let next_cursor: Option<str> = .None
+    let lost: Vec<str> = []
     let matched = 0u64
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled || !mgr.slots[i].connected || !mgr.slots[i].has_resources { continue }
         if mgr.slots[i].config.exposures.server == .Hidden { continue }
         if wanted is .Some(name) && mgr.slots[i].config.name != name { continue }
         matched += 1
-        let taken = std.mem.replace(mut mgr.slots[i].conn, .None)
+        // Connecting can take the whole time limit, so a list over all servers leaves that to a call that names one.
+        if wanted.is_none() && mgr.slots[i].conn.is_none() {
+            lost.push(mgr.slots[i].config.name.clone())
+            continue
+        }
+        let taken = take_conn(mut mgr, i)
         let failed: Option<str> = .None
         match move taken {
-            .Some(client) => {
+            .Ok(client) => {
                 let (c2, res) = client.list_resource_templates(if wanted.is_some() { cursor.clone() } else { .None })
                 put_conn(mut mgr.slots[i].conn, move c2)
                 match res {
@@ -406,9 +455,10 @@ priv fn run_list_templates(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
                     .Err(msg) => if wanted.is_some() { failed = .Some(msg) },
                 }
             }
-            .None => {}
+            .Err(msg) => if wanted.is_some() { failed = .Some(msg) },
         }
         if failed is .Some(msg) { return tool_error(msg) }
+        if mgr.slots[i].conn.is_none() { lost.push(mgr.slots[i].config.name.clone()) }
     }
     if wanted is .Some(name) && matched == 0 { return tool_error("MCP server \"$name\" has no resources") }
     let w = std.json.Writer.new()
@@ -427,6 +477,9 @@ priv fn run_list_templates(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     }
     w.end_array()
     if next_cursor is .Some(c) { w.field_str("nextCursor", c) }
+    if !lost.is_empty() {
+        w.field_str("note", "Not connected: ${std.text.join(lost, ", ")}. Give one as `server` to connect to it again.")
+    }
     w.end_object()
     wire.ToolOutcome { content: [.Text { text: w.finish() }] }
 }
@@ -448,14 +501,14 @@ priv fn run_read_resource(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
         break
     }
     let .Some(idx) = found else { return tool_error("MCP server \"$server\" not found or has no resources") }
-    let taken = std.mem.replace(mut mgr.slots[idx].conn, .None)
+    let taken = take_conn(mut mgr, idx)
     match move taken {
-        .Some(client) => {
+        .Ok(client) => {
             let (c2, out) = client.read_resource(uri, mgr.tmp_dir)
             put_conn(mut mgr.slots[idx].conn, move c2)
             out
         }
-        .None => tool_error("MCP server \"$server\" is disconnected"),
+        .Err(msg) => tool_error(msg),
     }
 }
 

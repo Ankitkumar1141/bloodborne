@@ -69,6 +69,13 @@ test "a message that is being written never becomes a yes" {
     assert answers(press(mut fresh, enter(), 0)) == ["ask-1 no"]
 }
 
+test "pasting while a call waits makes the next enter refuse it" {
+    let ui = ready_ui()
+    let _ = ui.event(waiting("bash", "{\"command\":\"make\"}"))
+    assert answers(ui.paste("draft\nmessage")) == [] && asking_open(ui)
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 no"]
+}
+
 test "the question waits for an open list, and goes when the call no longer waits" {
     let ui = ready_ui()
     open_thinking(mut ui)
@@ -118,6 +125,19 @@ test "what did not fit on the screen cannot be allowed" {
         let _ = compose(mut ui, mut transcript, 60, height, 0)
         let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
         assert answers(press(mut ui, enter(), 0)) == [answer.clone()]
+    }
+}
+
+test "an edit in a loose shape is shown as it came" {
+    let pair = "{\"oldText\":\"x\",\"newText\":\"y\"}"
+    let quoted = "\"{\\\"oldText\\\":\\\"x\\\",\\\"newText\\\":\\\"y\\\"}\""
+    let shapes = [
+        "{\"path\":\"p\",\"oldText\":\"x\",\"newText\":\"y\"}", "{\"path\":\"p\",\"edits\":$pair}", "{\"path\":\"p\",\"edits\":$quoted}",
+        "{\"path\":\"p\",\"edits\":[$pair],\"oldText\":\"x\",\"newText\":\"y\"}",
+    ]
+    for args in shapes {
+        // The panel is 40 columns wide, so the rows are joined again.
+        assert std.text.replace(call_text("edit", args, 9), "|", "") == args
     }
 }
 

@@ -32,6 +32,27 @@ test "taking back the queue empties it and returns the texts in order" {
     assert queued(desk) == 0
 }
 
+test "the desk delivers one steering message and all follow-ups in order" {
+    let desk = std.sync.Shared.new_mutex(Desk {})
+    defer std.sync.Shared.release_mutex(move desk)
+    let events: std.sync.Channel<wire.Event> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move events)
+    job_added(desk)
+    set_queue_modes(desk, false, true)
+    assert queue_message(desk, Queued { text: "a" }, true)
+    assert queue_message(desk, Queued { text: "b" }, true)
+    assert queue_message(desk, Queued { text: "c" }, false)
+    assert queue_message(desk, Queued { text: "d", images: [.Image { data: "AA==", mime: "image/png" }] }, false)
+    provide { DeskHost(desk, events) } {
+        let first = Host.take_steering()
+        assert first.len() == 1 && first[0].text == "a"
+        let batch = Host.take_follow_up()
+        assert batch.len() == 2 && batch[0].text == "c" && batch[1].text == "d"
+        assert batch[1].images.len() == 1 && Host.take_follow_up().is_empty()
+        assert Host.take_steering()[0].text == "b" && Host.take_steering().is_empty()
+    }
+}
+
 test "a narrow abort only works in its own phase" {
     let desk = std.sync.Shared.new_mutex(Desk {})
     defer std.sync.Shared.release_mutex(move desk)
@@ -74,6 +95,12 @@ test "tools are told which conversation and model they run for" {
     let s = served(Stage { replies: [calling(["a"])] }, test_setup(), [.Prompt { text: "go", images: [] }])
     let c = s.stage.contexts[0].clone()
     assert c.session_id == "sid" && c.session_path is .Some(_) && c.provider == "p" && c.model == "m" && !c.images
+}
+
+test "calls of one response are told that they belong together" {
+    let s = play(Stage { replies: [calling(["a", "b"]), calling(["c"])] }, false)?
+    let ids = [s.contexts[0].reply_id.clone(), s.contexts[1].reply_id.clone(), s.contexts[2].reply_id.clone()]
+    assert !ids[0].is_empty() && ids[0] == ids[1] && ids[1] != ids[2]
 }
 
 test "the level follows what each model offers and returns with the one that has it" {

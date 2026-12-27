@@ -77,8 +77,6 @@ pub fn main() -> u8 needs {
     let mcp_env = config.env.clone()
     let mcp_trusted = run.prepared.trust is .Yes
     let mcp_cwd = run.prepared.session.header.cwd.clone()
-    let mcp_allow = allow_mcp_patterns(a.tools)
-    let mcp_exclude = a.exclude_tools.clone()
     let mcp_tmp = setup.tmp_dir.clone()
     // Curl carries HTTPS unless the environment opts in to Blood's own TLS.
     let native = ai.wants_native_transport(config.env)
@@ -98,7 +96,7 @@ pub fn main() -> u8 needs {
                 ai.Toolbox.Web(web_fetch_enabled(a), web_search_enabled(a)),
                 tools.Toolbox.HandOff(setup, hand_off.clone()),
                 agent.Pause.Live, agent.Trash.Live, agent.Sharer.Live, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
-            } { run_with_mcp(use_mcp, a, place, move run, all, desk, commands, events, mcp_cwd, mcp_trusted, mcp_env, mcp_allow, mcp_exclude, mcp_tmp, inherited_env) }
+            } { run_with_mcp(use_mcp, a, place, move run, all, desk, commands, events, mcp_cwd, mcp_trusted, mcp_env, mcp_tmp, inherited_env) }
         } else {
             provide {
                 ai.Transport.Curl, ai.Provider.Live(config), tools.Provider.Claude(setup, claude_program), ai.Accounts.Live(config),
@@ -106,7 +104,7 @@ pub fn main() -> u8 needs {
                 ai.Toolbox.Web(web_fetch_enabled(a), web_search_enabled(a)),
                 tools.Toolbox.HandOff(setup, hand_off),
                 agent.Pause.Live, agent.Trash.Live, agent.Sharer.Live, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
-            } { run_with_mcp(use_mcp, a, place, move run, all, desk, commands, events, mcp_cwd, mcp_trusted, mcp_env, mcp_allow, mcp_exclude, mcp_tmp, inherited_env) }
+            } { run_with_mcp(use_mcp, a, place, move run, all, desk, commands, events, mcp_cwd, mcp_trusted, mcp_env, mcp_tmp, inherited_env) }
         }
     }
 }
@@ -153,19 +151,11 @@ priv fn run_beside(a: Args, place: Place) -> u8
     }
 }
 
-priv fn allow_mcp_patterns(tools: Option<Vec<str>>) -> Option<Vec<str>> {
-    let .Some(list) = tools else { return .None }
-    let has_mcp = false
-    for item in list { if item.starts_with("mcp__") { has_mcp = true } }
-    if !has_mcp { return .None }
-    .Some(list.clone())
-}
-
 priv fn run_with_mcp(
     use_mcp: bool, a: Args, place: Place, move run: Begun, all: Vec<wire.Model>,
     desk: std.sync.Shared<std.sync.Mutex<agent.Desk>>, commands: std.sync.Channel<wire.Command>,
     events: std.sync.Channel<wire.Event>, mcp_cwd: str, mcp_trusted: bool, mcp_env: Map<str, str>,
-    mcp_allow: Option<Vec<str>>, mcp_exclude: Vec<str>, mcp_tmp: str, inherited_env: Vec<(str, str)>,
+    mcp_tmp: str, inherited_env: Vec<(str, str)>,
 ) -> u8
     needs {
         agent.Host, agent.Pause, agent.Trash, agent.Sharer, wire.Abort, ai.Transport, wire.Provider, wire.Accounts, wire.Toolbox, std.tasks.Tasks,
@@ -176,7 +166,7 @@ priv fn run_with_mcp(
         return talk_or_say(a, place, move run, all, "", desk, commands, events)
     }
     let loaded = mcp.load_mcp_config(place.agent_dir, mcp_cwd, place.home, mcp_trusted, mcp_env)
-    let mgr = mcp.Manager.start(loaded, mcp_allow, mcp_exclude, VERSION, mcp_tmp, inherited_env)
+    let mgr = mcp.Manager.start(loaded, a.tools, a.exclude_tools, VERSION, mcp_tmp, inherited_env)
     for n in mgr.notices() { run.prepared.notices.push(n.clone()) }
     let summary = mgr.prompt_summary()
     let specs_cache = mgr.spec_snapshot()

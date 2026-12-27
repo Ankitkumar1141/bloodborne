@@ -64,6 +64,8 @@ pub struct AssistantMessage {
     /// The provider's own word for why it stopped.
     pub raw_stop: Option<str> = .None
     pub error: Option<str> = .None
+    /// How long the server asked to wait before another try. For the agent that made the request, not part of the JSON.
+    pub retry_after_ms: Option<u64> = .None
     pub at_ms: u64 = 0
 }
 

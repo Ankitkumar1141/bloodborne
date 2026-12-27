@@ -3,6 +3,7 @@ namespace agent
 
 /// The length JavaScript reports for `s`, in UTF-16 code units. Token estimates are built on it.
 pub fn utf16_len(s: str) -> u64 {
+    if std.text.is_ascii(s) { return s.len() }
     let n: u64 = 0
     for i in 0..s.len() {
         let b = s.byte(i)
