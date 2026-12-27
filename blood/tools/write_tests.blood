@@ -23,6 +23,18 @@ test "write creates the file and its parents" {
     }
 }
 
+test "a replacement cannot recreate a file deleted since it was read" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.write_text("/note", "before")?
+        let before = std.sys.Fs.read("/note")?
+        std.sys.Fs.remove("/note")?
+        let after = std.bytes.of_str("after")
+        let result = try write_replacing("/note", after.view_of(), .Some(before))
+        assert result is .Err(refusal) && refusal.message.contains("changed in the meantime")
+        assert !std.sys.Fs.exists("/note")?
+    }
+}
+
 test "write keeps the mode of the file it replaces and writes through links" {
     provide { std.sys.Host, wire.Abort.Never } {
         let temp = std.test.TempDir.with_prefix("tools-mode")?
