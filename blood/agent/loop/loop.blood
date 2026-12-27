@@ -7,6 +7,8 @@ pub struct RunEnd {
     pub last: Option<wire.AssistantMessage> = .None
     /// The session entry that holds `last`.
     pub last_id: str = ""
+    /// True when `max_turns` stopped the run before the work was done.
+    pub hit_turn_limit: bool = false
 }
 
 /// Runs turns until the policy ends them. `prompts` are new user messages; with none, the run
@@ -22,7 +24,10 @@ pub fn run_agent(mut core: Core, prompts: Vec<wire.Message>, poll_first: bool) -
     let turn: u64 = 0
     let more = true
     while more || !pending.is_empty() {
-        if core.max_turns > 0 && turn >= core.max_turns { break }
+        if core.max_turns > 0 && turn >= core.max_turns {
+            end.hit_turn_limit = true
+            break
+        }
         if turn > 0 {
             compact_if_full(mut core)
             // The queue was read after the last turn. Look again only if it was empty then.

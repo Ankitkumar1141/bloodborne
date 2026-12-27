@@ -21,7 +21,8 @@ pub fn rendered_tools(s: Session) -> Option<str> {
     for e in s.entries {
         let .Chat(message) = e.kind else { continue }
         let .ToolResult(r) = message else { continue }
-        if viewer_lays_out(r.tool) { continue }
+        // What a screenshot said is only in memory, and an export holds what the file holds.
+        if viewer_lays_out(r.tool) || r.tool == wire.SCREENSHOT_TOOL { continue }
         let output = result_text(r.content)
         if !output.contains("\u{001b}") { continue }
         found = true

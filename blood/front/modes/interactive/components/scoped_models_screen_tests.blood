@@ -23,3 +23,18 @@ test "cycle_model respects status.scoped when set" {
     cycle_model(mut ui, true, mut effects)
     assert sent(effects) == ["model gamma"]
 }
+
+// #5
+test "scoped-models all and save keys follow keybindings" {
+    let ui = ready_ui()
+    let problems = ui.keys.apply_json("{\"app.models.enableAll\": \"ctrl+y\", \"app.models.save\": \"ctrl+k\"}")
+    assert problems.is_empty()
+    let _ = keys_in(mut ui, "/scoped-models")
+    let asked = press(mut ui, enter(), 0)
+    assert asked.len() == 1 && asked[0] is .Send(.ListModels)
+    let _ = ui.event(.Models([model_of("alpha", true), model_of("beta", false)]))
+    let _ = press(mut ui, ctrl("y"), 0)
+    let fx = press(mut ui, ctrl("k"), 0)
+    assert fx.len() == 1 && fx[0] is .Send(.SetScopedModels { ids, persist: true }) && ids == ["p/alpha", "p/beta"]
+    assert ui.screen is .None
+}

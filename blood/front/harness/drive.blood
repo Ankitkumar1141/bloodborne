@@ -207,7 +207,8 @@ priv fn start(program: str, root: str, mode: str, which: Scenario) -> pty.Pty ne
         ("DISPLAY", ""), ("COLORFGBG", ""), ("DEMO_REGULAR", if which == .Regular { "1" } else { "" }),
         ("PI_IMAGE_PROTOCOL", if which == .Kitty { "kitty" } else if which == .Iterm { "iterm2" } else { "none" }),
     ]
-    let options = pty.SpawnOptions { cwd: "$root/work", env: .Overlay(env), size: pty.WinSize.new(30, 100) }
+    // These scenarios check truecolor output even when the caller disables color.
+    let options = pty.SpawnOptions { cwd: "$root/work", env: .Overlay { set: env, unset: ["NO_COLOR"] }, size: pty.WinSize.new(30, 100) }
     let args: Vec<str> = [mode.clone()]
     pty.Pty.spawn(program, args, options)?
 }

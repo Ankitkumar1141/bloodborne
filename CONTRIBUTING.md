@@ -13,7 +13,7 @@ Bloodborne is an MIT-licensed fork of [Pi](https://pi.dev) v1.9.1 ([`earendil-wo
 
 ## Verification
 
-You need Blood v0.0.19, Clang and lld. If your Blood is newer, run `blood toolchain install 0.0.19`, then set `BLOOD_TOOLCHAIN=0.0.19` in your terminal.
+You need Blood v0.0.24, Clang 16 or newer, and lld. If your Blood is newer, run `blood toolchain install 0.0.24`, then set `BLOOD_TOOLCHAIN=0.0.24` in your terminal.
 
 Run the full check before opening a pull request:
 

@@ -35,7 +35,7 @@ pub fn agent_mode_from(s: str) -> Option<AgentMode> {
     }
 }
 
-/// The user's answer to a call that waits in Ask mode.
+/// The user's answer to a call that waits for approval.
 @derive(Copy, Eq)
 pub enum Approval {
     /// Run this call.
@@ -279,8 +279,8 @@ pub enum Event {
     ToolStart(ToolCall)
     ToolUpdate { call_id: str, tool: str, output: str }
     ToolEnd(ToolResult)
-    /// In Ask mode, a call that runs only after a `Command.AnswerCall`. One waits at a time. `always` says what
-    /// the answer `Always` allows.
+    /// One call at a time waits for `Command.AnswerCall`. Desktop tools ask even in Build mode.
+    /// `always` says what `Always` allows. When empty, only `Once` permits the call.
     CallWaits { request_id: str, call: ToolCall, always: str }
     /// The call no longer waits: it was answered, by this front end or another, or the run was stopped.
     CallAnswered { request_id: str }

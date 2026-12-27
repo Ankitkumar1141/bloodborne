@@ -29,6 +29,22 @@ test "enter allows a call once, the second choice always, and escape refuses it"
     assert answers(press(mut ui, escape(), 0)) == ["ask-1 no"] && !asking_open(ui)
 }
 
+test "a screenshot question starts on no, says what is sent, and has no always" {
+    let ui = ready_ui()
+    let call = wire.ToolCall { id: "c", name: "screenshot", args: "{\"delay\":\"5\"}" }
+    let question: wire.Event = .CallWaits { request_id: "ask-1", call: call.clone(), always: "" }
+    let _ = ui.event(question.clone())
+    assert ui.overlay is .Some(o) && o.picker.items.len() == 2 && o.picker.title == "Show the model your screen?"
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 no"]
+    let _ = ui.event(question)
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 once"]
+    // A number sent as text delays too, so it is shown.
+    let shown = asking_text(call)[0].0
+    assert shown.contains("5 seconds after you allow it") && shown.contains("whole focused monitor")
+    assert asking_text(wire.ToolCall { id: "c", name: "screenshot", args: "{}" })[0].0.contains("monitor now")
+}
+
 test "tab goes from plan back to the mode it came from" {
     let ui = ready_ui()
     let _ = keys_in(mut ui, "/ask")
@@ -91,6 +107,25 @@ test "the whole call is shown, or how much of it is not" {
     assert !call_text("bash", "{\"command\":\"ls \\u001b[8m; rm x\"}", 9).contains("\u{1B}")
     assert call_text("bash", "{\"cmd\":1}", 9) == "{\"cmd\":1}"
     assert call_text("server_tool", "{\"a\":2}", 9) == "{\"a\":2}"
+}
+
+test "what would be typed is shown with its window, and enter and tab can be seen" {
+    let args = "{\"window\":\"0xb1\",\"app\":\"foot\",\"title\":\"notes\",\"text\":\"a\\tb\\n\"}"
+    let shown = call_text("keyboard", args, 9)
+    assert shown.starts_with("Into the window \"notes\" of foot:|\"a⇥b⏎|\"|⏎ presses Enter, which may send or run|it.|")
+    assert call_text("keyboard", "{\"app\":\"foot\",\"title\":\"n\",\"keys\":\"ctrl+s\"}", 9).contains("|Press ctrl+s|")
+}
+
+test "what did not fit on the screen cannot be allowed" {
+    let args = "{\"app\":\"foot\",\"title\":\"n\",\"text\":\"${"x ".repeat(249)}\\n\"}"
+    for (height, answer) in [(24u64, "ask-1 no"), (60, "ask-1 once")] {
+        let ui = ready_ui()
+        let _ = ui.event(.CallWaits { request_id: "ask-1", call: wire.ToolCall { id: "c", name: "keyboard", args: args.clone() }, always: "" })
+        let transcript = Transcript {}
+        let _ = compose(mut ui, mut transcript, 60, height, 0)
+        let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+        assert answers(press(mut ui, enter(), 0)) == [answer.clone()]
+    }
 }
 
 test "an edit in a loose shape is shown as it came" {

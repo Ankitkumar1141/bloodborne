@@ -4,6 +4,21 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- On Hyprland, `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor or type into a window. Each call needs your approval, even in Build mode.
+
+### Changed
+
+- Build from source with Blood v0.0.24.
+
+### Fixed
+
+- Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.
+- Start with `hideThinkingBlock` and `treeFilterMode` from your settings. Hide the unused Share destination option.
+- Tell the parent when a subagent reaches 15 turns with work left to do.
+- Send `DELETE` when closing an MCP session over the native HTTP transport.
+
 ## [0.5.0] - 2026-12-27
 
 ### Changed

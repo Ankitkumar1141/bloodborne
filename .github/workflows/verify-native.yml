@@ -21,16 +21,16 @@ jobs:
           - arch: x64
             os: ubuntu-24.04
             blood: linux-x86_64
-            sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
           - arch: arm64
             os: ubuntu-24.04-arm
             blood: linux-arm64
-            sha256: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       # Keep in step with BLOOD_VERSION in scripts/verify-native.sh, which refuses any other version.
-      BLOOD_VERSION: 0.0.19
+      BLOOD_VERSION: 0.0.24
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

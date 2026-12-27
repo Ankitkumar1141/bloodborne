@@ -1,0 +1,98 @@
+// What the desktop tools share: asking Hyprland, and running one small program with only what it needs to find the session.
+namespace tools
+
+/// The installed programs the desktop tools run.
+pub struct ScreenPrograms {
+    pub hyprctl: Option<str> = .None
+    pub grim: Option<str> = .None
+    pub wtype: Option<str> = .None
+}
+
+// What the programs need to find the user's session. They get nothing else, so no keys.
+priv const SCREEN_VARIABLES: [str; 3] = ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"]
+
+priv const SCREEN_LIMIT_NS: u64 = 10000000000
+priv const SCREEN_POLL_NS: u64 = 20000000
+priv const LARGEST_PICTURE: u64 = 100000000
+
+// The installed program, or why the tool cannot work.
+priv fn desktop_program(found: Option<str>, name: str) -> str fails { Refusal } {
+    let .Some(path) = found else { fail Refusal { message: "$name is not installed." } }
+    path.clone()
+}
+
+priv fn hyprland_json(setup: Setup, what: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    let ran = run_screen_program(setup, desktop_program(setup.screen.hyprctl, "hyprctl")?, [what.clone(), "-j"], "")?
+    if ran.ok && (try std.json.Value.parse(std.text.from_utf8_lossy(ran.out.view_of()))) is .Ok(answer) { return answer.clone() }
+    // Not what it did answer: errors are kept in the session, and there may be window titles in it.
+    fail Refusal { message: "Hyprland did not answer `hyprctl $what -j`. Start Bloodborne from a terminal on the desktop, not over SSH." }
+}
+
+priv fn opt_bool(value: std.json.Value, key: str) -> Option<bool> {
+    if value.get_view(key) is .Some(found) { found.as_bool() } else { .None }
+}
+
+// Any program can choose its title and class, so they must not look like more than one line of an answer.
+priv fn one_line(text: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..text.len { if text.byte(i) >= 32 && text.byte(i) != 127 { out.push(text.byte(i)) } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn wait_or_stop(ns: u64) needs { std.sys.Clock, wire.Abort } fails { Refusal } {
+    check_abort()?
+    let until = std.sys.Clock.now() + ns
+    while std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(20))
+        check_abort()?
+    }
+}
+
+// What a program came to.
+priv struct ScreenRun {
+    ok: bool
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+}
+
+priv fn complaint(r: ScreenRun) -> str { truncate_tail(std.text.from_utf8_lossy(r.err.view_of()).trim(), 5, 500).content.clone() }
+
+// Runs `program` to its end with `input` as its standard input.
+priv fn run_screen_program(setup: Setup, program: str, args: Vec<str>, input: str) -> ScreenRun
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    check_abort()?
+    let child = start_with(Setup { shell_env: screen_environment(setup.shell_env), ..setup.clone() }, program, args, .Pipe)?
+    let pipes = Pipes {}
+    pipes.input.push_str(input)
+    let deadline = std.sys.Clock.now() + SCREEN_LIMIT_NS
+    let input_open = true
+    let problem = ""
+    while pipes.out_open || pipes.err_open {
+        if wire.Abort.requested() { problem = "Operation aborted" }
+        if std.sys.Clock.now() >= deadline { problem = "$program did not finish in 10 seconds." }
+        if pipes.out.len() + pipes.err.len() > LARGEST_PICTURE { problem = "The picture is too large." }
+        if !problem.is_empty() { break }
+        if input_open {
+            feed(mut child, mut pipes)
+            if !pipes.writable || pipes.sent == pipes.input.len() {
+                std.sys.IoChild.close_stdin(mut child)
+                input_open = false
+            }
+        }
+        drain(mut child, mut pipes, SCREEN_POLL_NS)
+    }
+    let ok = problem.is_empty() && (try child.wait_within(GOODBYE_NS)) is .Ok(.Some(.Code { code: 0 }))
+    std.sys.IoChild.abort(move child)
+    if !problem.is_empty() { fail Refusal { message: problem } }
+    ScreenRun { ok, out: pipes.out, err: pipes.err }
+}
+
+priv fn screen_environment(inherited: Vec<str>) -> Vec<str> {
+    // `start_with` passes everything on when the list is empty.
+    let out: Vec<str> = ["LC_ALL=C.UTF-8"]
+    for entry in inherited {
+        for name in SCREEN_VARIABLES { if entry.starts_with("$name=") { out.push(entry.clone()) } }
+    }
+    out
+}

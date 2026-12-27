@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # The packages in blood/package.lock come from this release.
-BLOOD_VERSION=0.0.19
+BLOOD_VERSION=0.0.24
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

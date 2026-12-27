@@ -24,6 +24,7 @@ pub struct Frame {
 pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, now_ms: u64) -> Frame {
     let footer = footer_rows(ui.view, ui.branch, ui.home, width)
     let panel = bottom_panel(ui, width, height)
+    note_asking(mut ui, width, height)
     note_busy(mut ui, now_ms)
     let above = status_rows(ui, width, height, now_ms)
     // The editor keeps its place; the status and footer give way first on tiny screens.
@@ -56,6 +57,7 @@ pub fn compose_scrollback(mut ui: Ui, mut transcript: Transcript, width: u64, he
     transcript.update(ui.view, card_layout(ui, width))
     ui.view.mark_drawn()
     let panel = bottom_panel(ui, width, height)
+    note_asking(mut ui, width, height)
     note_busy(mut ui, now_ms)
     let frame = Frame { room: Room { editor: content_width(width), transcript: height } }
     let header = header_rows(ui, width)
@@ -362,9 +364,8 @@ priv fn overlay_panel(ui: Ui, overlay: Overlay, width: u64, height: u64) -> Pane
     let picker = overlay.picker.clone()
     let notes: Vec<Line> = if overlay.loading { [] } else { note_rows(picker, width) }
     let count = picker.items.len()
-    // Title, choices, keys, edges and the rows around them stay; the call gets what is left.
     let call: Vec<Line> = if overlay.kind == .Approval && ui.asking is .Some(asking) {
-        asking_rows(asking.call, width, std.num.max(height.saturating_sub(count + 12), 3))
+        asking_rows(asking.call, width, std.num.max(asking_room(count, height), 3))
     } else { [] }
     let listed = if overlay.loading || count > OVERLAY_ROWS { OVERLAY_ROWS } else { count }
     // Edges, title, query, position and keys, then up to four empty rows. Three rows stay for the rest.

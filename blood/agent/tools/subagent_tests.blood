@@ -134,6 +134,14 @@ test "task general allows mutating tools in build mode and restricts them in pla
     assert sp.stage.ran.is_empty()
 }
 
+priv fn task_result(stage: Stage) -> wire.ToolResult fails { NotFound } {
+    for m in stage.requests[stage.requests.len() - 1].messages {
+        if m is .ToolResult(r) && r.call_id == "t1" { return r.clone() }
+    }
+    fail NotFound {}
+}
+
+// #7
 test "task stops at MAX_SUBAGENT_TURNS" {
     let replies: Vec<wire.AssistantMessage> = [
         call_tool("t1", "task", "{\"prompt\":\"loop forever\",\"agent\":\"explore\"}"),
@@ -142,13 +150,27 @@ test "task stops at MAX_SUBAGENT_TURNS" {
     replies.push(reply("parent done"))
     let s = served(Stage { specs: mixed_specs(), replies }, test_setup(), [.Prompt { text: "go", images: [] }])
     // The child stops after MAX_SUBAGENT_TURNS turns even though 20 replies were queued.
-    let task_details = ""
-    for m in s.stage.requests[s.stage.requests.len() - 1].messages {
-        if m is .ToolResult(r) && r.call_id == "t1" { task_details = r.details.clone() }
-    }
-    assert task_details.contains("\"turns\":15") && task_details.contains("\"toolCalls\":15")
+    let result = task_result(s.stage)?
+    assert result.details.contains("\"turns\":15") && result.details.contains("\"toolCalls\":15")
+    assert !result.is_error
+    assert content_text(result.content, "\n").ends_with("Stopped after 15 turns before it was finished.")
     // Verify the parent resumed and consumed the remaining 5 queued read replies (r15..r19).
     assert s.stage.ran.len() == 20
+}
+
+// #7
+test "task finishing on its last allowed turn has no stop notice" {
+    let replies: Vec<wire.AssistantMessage> = [
+        call_tool("t1", "task", "{\"prompt\":\"finish on turn 15\",\"agent\":\"explore\"}"),
+    ]
+    for i in 0..14 { replies.push(call_tool("r$i", "read", "{}")) }
+    replies.push(reply("finished on turn 15"))
+    replies.push(reply("parent done"))
+    let s = served(Stage { specs: mixed_specs(), replies }, test_setup(), [.Prompt { text: "go", images: [] }])
+    let result = task_result(s.stage)?
+    assert result.details.contains("\"turns\":15") && result.details.contains("\"toolCalls\":14")
+    assert !result.is_error
+    assert content_text(result.content, "\n") == "finished on turn 15"
 }
 
 test "parallel task calls in one turn both complete" {

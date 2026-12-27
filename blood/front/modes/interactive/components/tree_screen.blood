@@ -33,7 +33,7 @@ priv const TREE_ROWS: u64 = 12
 
 /// Opens the session tree and requests all entries from the core.
 pub fn open_tree(mut ui: Ui, mut effects: Vec<Effect>) {
-    ui.screen = .Some(.Tree(TreeScreen {}))
+    ui.screen = .Some(.Tree(TreeScreen { filter: ui.tree_filter }))
     ui.completion = .None
     effects.push(.Send(.ListEntries))
 }
@@ -55,7 +55,7 @@ pub fn TreeScreen.key(mut s: TreeScreen, mut ui: Ui, event: terminal.Event, mut 
     if keys.is(event, "tui.input.tab") {
         s.filter = next_filter(s.filter)
         s.refresh(ui.view)
-    } else if is_ctrl(event, 'l') {
+    } else if keys.is(event, "app.tree.editLabel") {
         if s.chosen() is .Some(id) {
             let input = Editor.new()
             if s.selected < s.rows.len() {
@@ -63,7 +63,7 @@ pub fn TreeScreen.key(mut s: TreeScreen, mut ui: Ui, event: terminal.Event, mut 
             }
             s.mode = .Label { id, input }
         }
-    } else if is_ctrl(event, 's') {
+    } else if keys.is(event, "app.tree.summarize") {
         if s.destination(ui.view) is .Some(id) {
             s.mode = .Summarize { id, input: Editor.new() }
         }
@@ -163,8 +163,8 @@ pub fn TreeScreen.panel(s: TreeScreen, ui: Ui, width: u64, height: u64) -> Panel
     foot.space(roomy(height))
     foot.keys(width, [
         (ui.keys.label("tui.select.confirm"), "jump"),
-        ("ctrl+s", "summarize"),
-        ("ctrl+l", "label"),
+        (ui.keys.label("app.tree.summarize"), "summarize"),
+        (ui.keys.label("app.tree.editLabel"), "label"),
         (ui.keys.label("tui.input.tab"), "filter"),
         (ui.keys.label("tui.select.cancel"), "close"),
     ])
@@ -368,11 +368,4 @@ priv fn filter_name(f: TreeFilter) -> str {
         .LabeledOnly => "labeled-only",
         .All => "all",
     }
-}
-
-priv fn is_ctrl(event: terminal.Event, letter: u32) -> bool {
-    if event is .Key { code, mods, kind, .. } {
-        return kind != terminal.KEY_RELEASE && (mods & terminal.MOD_CTRL) != 0 && (mods & terminal.MOD_ALT) == 0 && (code == letter || code == letter - 32)
-    }
-    false
 }

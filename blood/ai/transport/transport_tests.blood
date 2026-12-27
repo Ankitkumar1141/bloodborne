@@ -66,6 +66,10 @@ priv fn check_plain_exchanges(base: str) needs { Transport, Switch, std.sys.Cloc
     let (listed, _) = exchange(HttpCall { method: "GET", url: "$base/echo" }, 0)
     assert std.json.Cursor.new(listed.body).field("method")?.as_str()? == "GET"
 
+    // #8: Closing an MCP session sends DELETE.
+    let (deleted, _) = exchange(HttpCall { method: "DELETE", url: "$base/echo" }, 0)
+    assert std.json.Cursor.new(deleted.body).field("method")?.as_str()? == "DELETE"
+
     let (bad, how_bad) = exchange(HttpCall { url: "$base/bad", body: "{}" }, 0)
     assert how_bad == "done"
     assert bad.status == 400
@@ -191,6 +195,15 @@ test "curl takes an idle limit of zero as no limit" {
             assert how == "done"
             assert slow.body == "onetwothree"
         }
+    }
+}
+
+// #8: Refuse an unknown method before attempting to connect.
+test "the native transport refuses an unknown method" {
+    provide { std.sys.Host, http.DnsLookup, AbortSwitch, Transport.Native } {
+        let (seen, how) = exchange(HttpCall { method: "PATCH", url: "http://127.0.0.1:1/" }, 0)
+        assert how == "network: Unsupported HTTP method: PATCH"
+        assert seen.status == 0
     }
 }
 

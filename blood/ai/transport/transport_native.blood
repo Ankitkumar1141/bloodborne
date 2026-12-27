@@ -67,7 +67,12 @@ priv fn connect_and_exchange(url: http.Url, request: std.bytes.Bytes, idle_ms: u
 priv fn native_request(call: HttpCall, url: http.Url) -> std.bytes.Bytes fails { TransportError } {
     let lines = ""
     for h in call.headers { lines.push("${h.name}: ${h.value}\r\n") }
-    let method = if call.method == "GET" { http.Method.Get } else { http.Method.Post }
+    let method = match call.method {
+        "GET" => http.Method.Get,
+        "POST" => http.Method.Post,
+        "DELETE" => http.Method.Delete,
+        _ => fail .Network { detail: "Unsupported HTTP method: ${call.method}" },
+    }
     let head = try { http.format_request_head(method, url, "*/*", lines, call.body.len(), false)? } catch {
         http.BadUrl { .. } => fail .Network { detail: "Invalid URL or header" }
     }

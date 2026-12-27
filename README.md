@@ -28,12 +28,13 @@ bloodborne doctor
 - On x64, a CPU with AVX2. On ARM64, one like Raspberry Pi 5 or AWS Graviton2, or newer
 - `/usr/bin/curl` for HTTPS
 - For the search tools: `bgrep`, `bfd`, `bdu`, `bjq` and `bawk` from [Blood's apps](https://github.com/anomalyco/blood/tree/dev/apps), in `~/.local/bin` or `BLOODBORNE_BIN_DIR`
+- For the opt-in screenshot and keyboard tools: Hyprland's `hyprctl`, with `grim` or `wtype`
 
 See [the full list](blood/README.md#what-the-binary-needs-at-run-time).
 
 ### Build from source
 
-You need the [Blood toolchain](https://blood-lang.org/) v0.0.19, Clang 16 or newer, and `lld`. macOS is untested.
+You need the [Blood toolchain](https://blood-lang.org/) v0.0.24, Clang 16 or newer, and `lld`. macOS is untested.
 
 ```bash
 git clone https://github.com/sxnzs/bloodborne.git
@@ -71,6 +72,7 @@ bloodborne attach http://127.0.0.1:4096 --token "$SECRET"
 - **Plan, Ask and Build modes:** Plan mode turns off `edit`, `write`, `bash`, hand-offs and, by default, MCP tools. Ask mode waits for your yes before them. `Tab` switches to Plan mode and back. Both are checks at run time, not a sandbox.
 - **Tools:** `read`, `write`, `edit` and `bash`, five Blood CLI tools in place of `grep`, `find` and `ls`, and `blood_scout`, which finds where a symbol is defined, called and tested.
 - **Hunt Mode:** `--tools +blood` lets the model make up to 32 tool calls in one small Blood program and read only the result.
+- **Desktop tools:** `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor on Hyprland and to type into a window there. Both ask you every time, in Build mode too.
 - **Web and todos:** `webfetch` reads one page, `websearch` asks DuckDuckGo, and a todo list shows above the editor. `--offline` turns the web tools off.
 - **Subagents:** `task` gives a job to a subagent with its own context, for up to 15 turns.
 - **MCP:** Stdio and Streamable HTTP servers, resources and `tool_search`. `--no-mcp` skips them for one run.

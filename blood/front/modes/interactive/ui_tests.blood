@@ -518,6 +518,33 @@ test "thinking levels follow the model" {
     assert thinking_levels(.Some(model)) == [.Minimal, .Low, .Medium, .High, .XHigh]
 }
 
+// #6
+test "hideThinkingBlock starts with thinking hidden and ctrl+t shows it" {
+    let options = InteractiveOptions { cwd: "/home/u/p", agent_dir: "/a", show_thinking: false }
+    let ui = start_ui(options, default_keybindings())
+    assert !ui.show_thinking
+    let _ = ui.event(.MessageEnd(.Assistant(wire.AssistantMessage {
+        content: [.Thinking { text: "secret thought" }, .Text { text: "the answer" }],
+        api: "a", provider: "p", model: "m", stop: .Stop,
+    })))
+    let cache = Transcript {}
+    let hidden = joined(compose(mut ui, mut cache, 80, 24, 0).rows)
+    assert hidden.contains("the answer") && !hidden.contains("secret thought")
+    let _ = press(mut ui, ctrl("t"), 0)
+    assert ui.show_thinking
+    let shown = joined(compose(mut ui, mut cache, 80, 24, 0).rows)
+    assert shown.contains("secret thought")
+}
+
+// #6
+test "treeFilterMode opens /tree with the configured filter" {
+    let options = InteractiveOptions { cwd: "/home/u/p", agent_dir: "/a", tree_filter: .UserOnly }
+    let ui = start_ui(options, default_keybindings())
+    let _ = keys_in(mut ui, "/tree")
+    let _ = press(mut ui, enter(), 0)
+    assert ui.screen is .Some(.Tree(tree)) && tree.filter == .UserOnly
+}
+
 priv fn notices(ui: Ui) -> Vec<str> {
     let out: Vec<str> = []
     for item in ui.view.items {

@@ -6,7 +6,7 @@ Pi's TypeScript is the reference. Paths here that start with `packages/`, `codin
 
 ## Build and Run
 
-You need the Blood toolchain v0.0.19, Clang 16 or newer, and `lld`. Run these in this directory. `blood pkg fetch` is needed once on a new machine.
+You need the Blood toolchain v0.0.24, Clang 16 or newer, and `lld`. Run these in this directory. `blood pkg fetch` is needed once on a new machine.
 
 ```bash
 blood pkg fetch
@@ -34,6 +34,7 @@ blood run catalog.main -- <pi checkout>/packages/ai/src/providers/data ai/models
 | `/bin/sh` | `!command` values in `models.json`, `auth.json` and `mcp.json`, and Claude chats | Those values are not resolved, and Claude chats fail |
 | `blood` | Declarations and callers in `blood_scout` | It says so and uses `bgrep` and `bfd` |
 | `gh`, signed in | `/share` (secret GitHub gist) | The command shows an error |
+| Hyprland's `hyprctl`, with `grim` or `wtype` | The `screenshot` and `keyboard` tools, if they are turned on | The tool returns an error |
 | `wl-paste`, `xclip` or `xsel` | `Ctrl+V` (`xsel` has no images) | Only the terminal's own paste works |
 | `trash` | Deleting a session | The session is deleted for good |
 | `agy` on `PATH`, signed in | The `antigravity` tool | Tool is not offered |
@@ -76,7 +77,7 @@ Amazon Bedrock is not in the list, because it has no sign-in here. It reads `AWS
 | `oauth` | Shared OAuth helpers: PKCE, device code, callback validation, redirect handling | `packages/ai/src/auth/oauth` |
 | `ai` | HTTP transport, SSE, provider adapters, model catalog, credentials, retry, `webfetch`, `websearch` | `packages/ai/src` |
 | `mcp` | MCP client (stdio and Streamable HTTP), config loader, exposure rules, `tool_search`, resources, `wire.Toolbox` layer | `packages/mcp/src`, `packages/coding-agent/src/extensions/mcp` |
-| `tools` | `read`, `write`, `edit`, `bash`, five Blood CLI tools, `blood_scout`, Hunt Mode VM tool | `packages/coding-agent/src/core/tools`, `src/extensions/codemode/blood-*.ts` |
+| `tools` | `read`, `write`, `edit`, `bash`, five Blood CLI tools, `blood_scout`, Hunt Mode VM tool, and the opt-in `screenshot` and `keyboard` tools | `packages/coding-agent/src/core/tools`, `src/extensions/codemode/blood-*.ts` |
 | `agent` | Agent loop, turn policy, sessions, compaction, settings, prompts, skills, `task`, `todowrite`, `todoread` | `packages/agent/src`, `packages/coding-agent/src/core` |
 | `vm` | Bounded VM for Hunt Mode (`--tools +blood`): lexer, checker, bytecode, interpreter | `compiler/src` |
 | `front` | Terminal UI plus print, JSON, and RPC modes | `packages/tui/src`, `packages/coding-agent/src/modes` |
@@ -110,6 +111,7 @@ The folders follow Pi, so you find a file where its TypeScript counterpart is. A
 | `read`, `write`, `edit`, `bash` | `tools` | `coding-agent/src/core/tools` |
 | Blood CLI tools, `blood_scout`, Hunt Mode | `tools/cli` | `coding-agent/src/extensions/codemode` |
 | `claude`, `codex`, and other hand-off tools | `tools/hand_off` | none |
+| `screenshot`, `keyboard` | `tools/desktop` | none |
 | MCP servers, transports, and sign-in | `mcp`, `mcp/transports`, `mcp/oauth` | `packages/mcp/src` |
 | `tool_search` | `mcp/tool_search` | `coding-agent/src/extensions/tool-search` |
 | Interactive screen, widgets, and themes | `front/modes/interactive`, `front/modes/interactive/components`, `front/modes/interactive/theme` | `coding-agent/src/modes/interactive` |
@@ -147,6 +149,9 @@ The fakes that `agent` tests share are in `agent/testing`.
   - Print and JSON modes refuse such calls, because nobody can answer.
   - RPC mode and `serve` send `approval_request` and take `answer_approval` with `requestId` and `answer` (`once`, `always` or `no`).
   - `!` commands that you type do not ask.
+- **A screenshot is asked for every time.** `--tools +screenshot`, or `"defaultTools": ["+screenshot"]` in `settings.json`, turns on a tool that takes one picture of the focused monitor on Hyprland. It only looks. `Access.Screen` waits for a yes in Build mode too, the answer "always" does not exist for it, and Plan mode and `explore` subagents do not have it. The tool itself refuses a call that carries no yes, so a new way to call tools cannot skip the question. In print and JSON mode nobody can answer, so no picture is taken. The picture and the names of the windows on it go to the current model's provider, again with each request until the next screenshot or a change of provider. A program that drives this one over RPC, and web pages that are open at that moment, get it too; who connects later does not. A request over 8 MB, which one resized picture is not, passes through a private file in `/tmp`, which is removed afterwards but stays behind after a crash. The session file, exports and forks get a line in their place, so a resumed session no longer has them; what the model writes about the screen is kept like any answer. Claude models that run through `claude` cannot use it, because `claude` keeps its own copy of the conversation.
+- **The question is about these two tools, not the desktop.** In Build mode `bash` runs without asking, and a command can take a picture or type as well. Use Ask mode if that matters.
+- **Typing is asked for every time too.** `--tools +screenshot,+keyboard` adds a tool that types up to 500 characters into one window, or presses one key combination there. The question shows the window's app and title and the exact text, with Enter and Tab marked, and characters that cannot be seen are refused, as is a yes to a question that did not fit on the screen. The tool finds the window by the id a screenshot gave, refuses if its app or title changed or another window has the same, never types into the window the user answered in, and gives the focus back. Before every 16 characters it checks that the screen is not locked, that the window has the focus and that no menu or prompt has opened, so when one of these changes, what was already on its way still arrives, up to that many. This is no guarantee: Hyprland does not say what has the keyboard, so a menu that was already open and takes it later can get everything, and what the user types meanwhile mixes in. It refuses without a keyboard connected, because keys then reach the wrong window. Combinations with the logo key are not offered, but others may still set off a shortcut of Hyprland's own. The session file keeps the text and the window's title. It needs a Hyprland whose `hyprctl dispatch` takes Lua; it was tried with 0.57.2.
 - **Every tool states what it can do.** `wire.ToolSpec.access` has no default, and `Access.allowed_in` says what each mode allows. Plan mode and `explore` subagents turn off `edit`, `write`, `bash`, MCP tools and hand-offs.
   - A server's own `readOnlyHint` does not count, unless your user-level `mcp.json` has `"trustReadOnlyHint": true` for it. A project cannot set that.
   - Plan and Ask mode are checks at run time, not a sandbox. `bash`, MCP servers and hand-off agents are separate programs that Blood's types do not confine.
@@ -166,6 +171,7 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **Themes:** `blood` (default on dark terminals), `light` (default on light ones), `yharnam`, `clocktower`, `hunters-dream` and `dark`.
 - **Modes:** Start with `--plan`, `--ask` or `--agent <build|ask|plan>`. Switch with `/plan`, `/ask`, `/build`, `/mode` or `Tab`, or over RPC with `set_agent_mode`. The line below the editor shows `Plan`, `Ask` or `Build`.
 - **Subagents:** `task` starts an `explore` subagent, which has Plan mode's tools, or a `general` one, which has the current mode. Each gets up to 15 turns, can run beside others and cannot start its own. `--tools` and `--exclude-tools` apply to `task` too.
+- **Desktop tools:** `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor on Hyprland and to type into a window there. Both ask every time, in Build mode too. Their runtime needs are in [what the binary needs at run time](#what-the-binary-needs-at-run-time).
 - **Web tools:** `webfetch` reads one http or https page as plain text, up to 64 KiB of text and a 2 MiB download. It reports redirects and does not follow them. `websearch` reads DuckDuckGo's HTML page, which sometimes answers with a bot check. `--offline` turns both off.
 - **Todos:** `todowrite` and `todoread` keep a list above the editor. JSON and RPC modes send `todos_updated`, and `get_state` has `todos`. The list is saved as a `custom` session entry with `customType` `todos`. Subagents have no access to it.
 - **`serve [--host 127.0.0.1] [--port 4096] [--token <secret>]`:** Serves the session over HTTP and SSE (`/health`, `/state`, `/events`, `/command`), with a web page at `/`.

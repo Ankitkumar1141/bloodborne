@@ -65,3 +65,40 @@ test "a turn that ends in the todo list still opens the tree at its reply" {
     let effects = press(mut ui, enter(), 0)
     assert effects.len() == 1 && effects[0] is .Send(.Navigate { entry_id: "o1", summarize: false, .. })
 }
+
+// #5
+test "/hotkeys names the tree label key and lists no unhandled actions" {
+    let ui = ready_ui()
+    let _ = ui.keys.apply_json("{\"app.session.tree\":\"ctrl+k\",\"app.session.fork\":\"ctrl+y\"}")
+    let _ = keys_in(mut ui, "/hotkeys")
+    let _ = press(mut ui, enter(), 0)
+    let shown = notices(ui)
+    assert shown.len() == 1
+    assert shown[0].contains("ctrl+l: Edit tree label")
+    assert shown[0].contains("ctrl+s: Summarize branch and navigate")
+    for stale in [
+        "Page up in editor", "Page down in editor", "Copy selection", "Previous prompt in transcript",
+        "Next prompt in transcript", "Session tree", "Fork session",
+        "shift+l: Edit tree label", "Fold tree branch", "Unfold tree branch", "Toggle tree label timestamps",
+        "Tree filter:", "Clear all models", "Toggle all models for provider", "Move model up", "Move model down", "Save thinking level",
+    ] { assert !shown[0].contains(stale) }
+}
+
+// #5
+test "tree label and summary keys follow keybindings" {
+    let ui = ready_ui()
+    let problems = ui.keys.apply_json("{\"app.tree.editLabel\": \"ctrl+k\", \"app.tree.summarize\": \"ctrl+y\"}")
+    assert problems.is_empty()
+    let _ = keys_in(mut ui, "/tree")
+    let _ = press(mut ui, enter(), 0)
+    let _ = ui.event(sample_tree_event())
+    let _ = press(mut ui, ctrl("k"), 0)
+    let _ = keys_in(mut ui, "!")
+    let lbl_fx = press(mut ui, enter(), 0)
+    assert lbl_fx.len() == 2 && lbl_fx[0] is .Send(.SetLabel { entry_id: "u2", label: "keep!" })
+    let _ = press(mut ui, ctrl("y"), 0)
+    let _ = keys_in(mut ui, "short")
+    let sum_fx = press(mut ui, enter(), 0)
+    assert sum_fx.len() == 1 && sum_fx[0] is .Send(.Navigate { entry_id: "u2", summarize: true, instructions: "short" })
+    assert ui.screen is .None
+}

@@ -24,7 +24,6 @@ priv fn setting_defs() -> Vec<SettingDef> {
         SettingDef { key: "treeFilterMode", label: "Tree filter mode", choices: ["\"default\"", "\"no-tools\"", "\"user-only\"", "\"labeled-only\"", "\"all\""], default_json: "\"default\"" },
         SettingDef { key: "terminal.showImages", label: "Show inline images", choices: ["true", "false"], default_json: "true" },
         SettingDef { key: "images.autoResize", label: "Auto-resize images", choices: ["true", "false"], default_json: "true" },
-        SettingDef { key: "sessionShareDestination", label: "Share destination", choices: ["\"auto\"", "\"gist\""], default_json: "\"auto\"" },
     ]
 }
 

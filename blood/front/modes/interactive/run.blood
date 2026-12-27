@@ -21,6 +21,10 @@ pub struct InteractiveOptions {
     pub external_editor: str = ""
     /// The `doubleEscapeAction` setting.
     pub double_escape: str = ""
+    /// The `hideThinkingBlock` setting, reversed: whether thinking starts shown.
+    pub show_thinking: bool = true
+    /// The `treeFilterMode` setting: the filter `/tree` opens with.
+    pub tree_filter: TreeFilter = .Default
     /// The regular mode (`tuiMode: "regular"`): the session stays in the terminal's scrollback.
     pub regular: bool = false
     /// The settings `terminal.images`, `terminal.showImages` and `terminal.imageWidthCells`.
@@ -72,6 +76,19 @@ priv struct Session {
     last_title: str = ""
 }
 
+/// A fresh interactive state with the options that shape how a session starts.
+priv fn start_ui(options: InteractiveOptions, move keys: Keybindings) -> Ui {
+    let ui = Ui.new(options.cwd, options.home, move keys)
+    ui.themes = list_themes(options.theme_files)
+    ui.show_header = options.show_header
+    ui.show_thinking = options.show_thinking
+    ui.tree_filter = options.tree_filter
+    ui.double_escape = options.double_escape.clone()
+    ui.scrollback = options.regular
+    ui.image_width = options.image_width
+    ui
+}
+
 priv fn session_for(move ui: Ui, move theme: Theme, options: InteractiveOptions, light: bool) -> Session {
     Session {
         ui, theme,
@@ -103,15 +120,10 @@ pub fn run_interactive(
     let light = light_from_colorfgbg(background)
     let (theme, theme_problem) = load_theme(options.theme_files, options.theme, light)
     let (keys, key_problems) = load_keybindings(options.agent_dir)
-    let ui = Ui.new(options.cwd, options.home, move keys)
-    ui.themes = list_themes(options.theme_files)
-    ui.show_header = options.show_header
+    let ui = start_ui(options, move keys)
     ui.theme_name = theme.name.clone()
-    ui.double_escape = options.double_escape.clone()
     ui.branch = git_branch(options.cwd)
-    ui.scrollback = options.regular
     ui.images = if options.show_images { image_protocol(options.images) } else { .None }
-    ui.image_width = options.image_width
     for text in options.details { ui.view.note(text, false) }
     if theme_problem is .Some(problem) { ui.view.note(problem, true) }
     for problem in key_problems { ui.view.note(problem, true) }

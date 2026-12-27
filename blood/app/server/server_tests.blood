@@ -393,6 +393,16 @@ test "only hosts that can be bound are taken" {
     assert is_token("aZ9-._~+/==") && !is_token("a b") && !is_token("") && !is_token("a\n") && !is_token("a=b")
 }
 
+test "a client that joins later does not get an earlier screenshot" {
+    let hub = Hub.new()
+    let seen: wire.Message = .ToolResult(wire.ToolResult { call_id: "c", tool: "screenshot", content: [.Text { text: "SECRET" }, .Image { data: "UElY", mime: "image/png" }] })
+    hub.note(.MessageEnd(seen.clone()))
+    let joined = std.text.from_utf8_lossy(hub.snapshot().view_of())
+    assert joined.contains("A screenshot was here") && !joined.contains("SECRET") && !joined.contains("UElY")
+    hub.note(.Reset { messages: [seen] })
+    assert !std.text.from_utf8_lossy(hub.snapshot().view_of()).contains("SECRET")
+}
+
 // Reads bytes until `WouldBlock` without decoding UTF-8 on every chunk. Returns true on EOF or reset.
 priv fn drain_nonblocking(fd: std.os.Fd, mut seen: std.bytes.Bytes) -> bool needs { std.sys.Net } {
     loop {

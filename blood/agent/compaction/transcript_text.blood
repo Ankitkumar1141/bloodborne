@@ -3,7 +3,8 @@ namespace agent
 
 const RESULT_LIMIT: u64 = 2000
 
-/// Writes messages with a label each. Thinking is left out and long tool results are cut.
+/// Writes messages with a label each. Thinking is left out, long tool results are cut, and what a
+/// screenshot said is left out, because the summary is kept.
 pub fn transcript_text(messages: Vec<wire.Message>) -> str {
     let parts: Vec<str> = []
     for m in messages {
@@ -19,7 +20,7 @@ pub fn transcript_text(messages: Vec<wire.Message>) -> str {
                 if !calls.is_empty() { parts.push("[Assistant tool calls]: ${std.text.join(calls, "; ")}") }
             }
             .ToolResult(r) => {
-                let text = content_text(r.content, "")
+                let text = content_text(r.without_screenshot().content, "")
                 if !text.is_empty() { parts.push("[Tool result]: ${cut_result(text)}") }
             }
             // `Session.messages` has already turned the last two into user messages.

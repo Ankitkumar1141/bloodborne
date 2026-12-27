@@ -113,7 +113,6 @@ pub layer AgentToolbox(mode: wire.AgentMode, cfg: SubagentConfig): wire.Toolbox
         out
     }
     fn run(call: wire.ToolCall, context: wire.ToolContext, on: str -> ()) -> wire.ToolOutcome {
-        // The specs are asked for only when needed: listing them waits for a running MCP call.
         if call.name == TASK_TOOL_NAME {
             if !cfg.task_enabled || wire.Toolbox.specs().is_empty() { return subagent_error("Tool task not found") }
             // In Ask mode the subagent's own calls wait, so starting it need not.
@@ -129,12 +128,13 @@ pub layer AgentToolbox(mode: wire.AgentMode, cfg: SubagentConfig): wire.Toolbox
 // A tool that is not declared can do anything, as far as this program knows.
 priv fn run_if_approved(mode: wire.AgentMode, call: wire.ToolCall, context: wire.ToolContext, on: str -> ()) -> wire.ToolOutcome
     needs { wire.Toolbox, Approver } {
-    if mode == .Ask {
-        let access: wire.Access = .Unverified
-        for t in wire.Toolbox.specs() { if t.name == call.name { access = t.access } }
-        if access.waits_in(mode) && !Approver.ask(call, access) { return subagent_error(REFUSED) }
-    }
-    wire.Toolbox.run(call, context, on)
+    let access: wire.Access = .Unverified
+    for t in wire.Toolbox.specs() { if t.name == call.name { access = t.access } }
+    if !access.waits_in(mode) { return wire.Toolbox.run(call, context, on) }
+    let .Some(ticket) = Approver.ask(call, access) else { return subagent_error(REFUSED) }
+    let outcome = wire.Toolbox.run(call, wire.ToolContext { approved: true, ..context.clone() }, on)
+    Approver.done(ticket)
+    outcome
 }
 
 // A tool that is not declared is not allowed.
@@ -249,5 +249,6 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
         text = "Subagent aborted"
     }
     if text.is_empty() { text = "(subagent returned no text)" }
+    if end.hit_turn_limit { text.push("\n\nStopped after ${MAX_SUBAGENT_TURNS} turns before it was finished.") }
     wire.ToolOutcome { content: [.Text { text }], details, is_error }
 }
