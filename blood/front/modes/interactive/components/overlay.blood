@@ -186,15 +186,23 @@ pub fn models_arrived(mut ui: Ui, mut effects: Vec<Effect>) {
     }
 }
 
-/// Narrows the open list by more typed text.
+priv fn type_in_overlay(mut overlay: Overlay, text: str) {
+    if overlay.kind == .Approval {
+        // Enter after a draft must not approve the call.
+        overlay.picker.select_value("no")
+    } else if overlay.kind.searches() {
+        let query = overlay.picker.query.clone()
+        query.push(text)
+        overlay.picker.set_query(query)
+    }
+}
+
+/// Handles pasted text in the open selector.
 pub fn overlay_type(mut ui: Ui, text: str, mut effects: Vec<Effect>) {
     let .Some(open) = ui.overlay.clone() else { return }
-    if !open.kind.searches() { return }
     let overlay = open.clone()
     let before = if overlay.picker.current() is .Some(item) { item.value.clone() } else { "" }
-    let query = overlay.picker.query.clone()
-    query.push(text)
-    overlay.picker.set_query(query)
+    type_in_overlay(mut overlay, text)
     preview_theme_change(overlay, before, mut effects)
     ui.overlay = .Some(overlay)
 }
@@ -239,13 +247,8 @@ pub fn overlay_key(mut ui: Ui, event: terminal.Event, mut effects: Vec<Effect>) 
             let at = std.text.prev_grapheme(query, query.len())
             overlay.picker.set_query(query[..at].clone())
         }
-    } else if overlay.kind == .Approval && typed_text(event) is .Some(_) {
-        // Someone who types did not mean to answer, so the enter that follows must not be a yes.
-        overlay.picker.select_value("no")
-    } else if overlay.kind.searches() && typed_text(event) is .Some(text) {
-        let query = overlay.picker.query.clone()
-        query.push(text)
-        overlay.picker.set_query(query)
+    } else if typed_text(event) is .Some(text) {
+        type_in_overlay(mut overlay, text)
     }
     preview_theme_change(overlay, before, mut effects)
     ui.overlay = .Some(overlay)

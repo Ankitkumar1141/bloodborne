@@ -53,6 +53,13 @@ test "a message that is being written never becomes a yes" {
     assert answers(press(mut fresh, enter(), 0)) == ["ask-1 no"]
 }
 
+test "pasting while a call waits makes the next enter refuse it" {
+    let ui = ready_ui()
+    let _ = ui.event(waiting("bash", "{\"command\":\"make\"}"))
+    assert answers(ui.paste("draft\nmessage")) == [] && asking_open(ui)
+    assert answers(press(mut ui, enter(), 0)) == ["ask-1 no"]
+}
+
 test "the question waits for an open list, and goes when the call no longer waits" {
     let ui = ready_ui()
     open_thinking(mut ui)
