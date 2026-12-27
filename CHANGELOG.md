@@ -11,8 +11,21 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 ### Changed
 
 - Build from source with Blood v0.0.24.
+
+### Fixed
+
+- Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.
+- Start with `hideThinkingBlock` and `treeFilterMode` from your settings. Hide the unused Share destination option.
+- Tell the parent when a subagent reaches 15 turns with work left to do.
+- Send `DELETE` when closing an MCP session over the native HTTP transport.
+
+## [0.5.0] - 2026-12-27
+
+### Changed
+
 - Find declarations and callers with `blood map` and `blood show` when `blood_scout` runs in a Blood workspace.
 - Disconnect a slow `serve` client once 16 MiB wait for it, instead of 64 MB.
+- Leave out MCP tools that a `--tools` list does not name. Add `mcp__*` to keep them all. A list that names MCP tools brings `tool_search` with it. The MCP resource tools need their own names on the list.
 
 ### Fixed
 
@@ -25,10 +38,15 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - Stop `write` from replacing a file that changed since the model last saw it.
 - Stop MCP calls that still wait their turn when you press `Esc`.
 - Reconnect to an MCP server that died, on the next call to it.
-- Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.
-- Start with `hideThinkingBlock` and `treeFilterMode` from your settings. Hide the unused Share destination option.
-- Tell the parent when a subagent reaches 15 turns with work left to do.
-- Send `DELETE` when closing an MCP session over the native HTTP transport.
+- Select No when you paste while Ask mode waits for an answer.
+- Exit with an error code when a `--mode json` run fails.
+- Answer only the oldest waiting RPC command when an error arrives.
+- Stop an edit or a write when its file is deleted while it runs, instead of creating the file again.
+
+### Security
+
+- Keep provider API keys from local MCP servers. Put a key that a server needs in its own `env` in `mcp.json`.
+- Refuse more arguments of `bfd`, `bdu` and `bgrep`. In Plan mode, some arguments of `bfd` could run another program.
 
 ## [0.4.0] - 2026-12-24
 
@@ -110,7 +128,8 @@ First release: Pi v1.9.1 ported to Blood, for Linux ARM64.
 - Read web pages, search the web and keep a todo list.
 - Share a session with `bloodborne serve` and `attach`, and check your setup with `doctor`.
 
-[Unreleased]: https://github.com/sxnzs/bloodborne/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/sxnzs/bloodborne/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.5.0
 [0.4.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.4.0
 [0.3.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.2.0

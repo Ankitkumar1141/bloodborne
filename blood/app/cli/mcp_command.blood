@@ -12,6 +12,8 @@ Commands:
 
 Options:
   -l, --local                          Edit <cwd>/.pi/mcp.json instead of ~/.pi/agent/mcp.json
+  --env K=V                            Set a variable for <cmd>. It inherits yours, but not provider keys
+                                       like OPENAI_API_KEY. Pass one on with --env 'OPENAI_API_KEY=$$OPENAI_API_KEY'
 """
 
 /// Runs the `mcp` CLI subcommand and returns the process exit code.
@@ -39,11 +41,10 @@ pub fn run_mcp_command(args: Vec<str>, place: Place, trusted: bool) -> u8
 priv fn mcp_list(place: Place, trusted: bool) -> u8
     needs { ai.Transport, wire.Abort, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let env: Map<str, str> = Map.new()
-    let inherited = std.sys.Env.vars()
-    for (k, v) in inherited { env.insert(k.clone(), v.clone()) }
+    for (k, v) in std.sys.Env.vars() { env.insert(k.clone(), v.clone()) }
     let loaded = mcp.load_mcp_config(place.agent_dir, place.cwd, place.home, trusted, env)
     let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
-    let mgr = mcp.Manager.start(loaded.clone(), .None, [], VERSION, tmp, inherited)
+    let mgr = mcp.Manager.start(loaded.clone(), .None, [], VERSION, tmp, server_environment())
     let report = mgr.status_report()
     let failed = !loaded.errors.is_empty()
     for err in loaded.errors {
