@@ -191,7 +191,9 @@ test "a window that the instructions nearly fill is named as the problem, once" 
     assert notices(s).starts_with("The context window of M (12000 tokens) is too small for this setup")
     let first = compactions(s)
     assert first.split(" ").len() <= 6
-    // Another model may fit.
+}
+
+test "the same instructions fit a larger window without a warning" {
     assert notices(long_talk(100000, 9000)) == ""
 }
 
