@@ -20,19 +20,26 @@ pub struct Core {
     pub recovered: bool = false
 }
 
-const SCREENSHOT_NOT_KEPT: str = "[A screenshot was here. It is not kept in the session.]"
-
-/// Appends a message to the session and returns its entry id. What a screenshot showed stays in memory for this run and
-/// never reaches the session's text, which is what files, exports and forks are made from.
+/// Appends a message to the session and returns its entry id. What a screenshot showed stays in memory, until the next
+/// one or a change of provider, and never reaches the session's text, which is what files, exports and forks are made from.
 pub fn Core.keep(mut c: Core, m: wire.Message) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
     if m is .ToolResult(r) && r.tool == wire.SCREENSHOT_TOOL && !r.is_error {
-        let stored: wire.Message = .ToolResult(wire.ToolResult { content: [.Text { text: SCREENSHOT_NOT_KEPT }], details: "null", ..r.clone() })
-        let id = c.keep_text(stored.to_json())?
+        c.forget_screenshots()
+        let id = c.keep_text(m.without_screenshot().to_json())?
         let last = c.session.entries.len() - 1
         c.session.entries[last].kind = .Chat(m.clone())
         return id
     }
     c.keep_text(m.to_json())?
+}
+
+/// Drops what earlier screenshots showed, so that it is not sent again.
+pub fn Core.forget_screenshots(mut c: Core) {
+    for i in 0..c.session.entries.len() {
+        if c.session.entries[i].kind is .Chat(m) && m is .ToolResult(r) && r.tool == wire.SCREENSHOT_TOOL {
+            c.session.entries[i].kind = .Chat(m.without_screenshot())
+        }
+    }
 }
 
 priv fn Core.keep_text(mut c: Core, json: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {

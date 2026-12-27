@@ -4,8 +4,11 @@ namespace agent
 
 /// Asks the user whether a call may run. Calls that run in parallel ask one after another.
 pub shareable service Approver {
-    /// Returns when the user has answered. An abort is a no.
-    fn ask(call: wire.ToolCall, access: wire.Access) -> bool
+    /// Returns when the user has answered: a ticket for a yes, which goes back with `done` after the call. An abort is
+    /// a no. The next question waits for the ticket of a call that uses the screen, because the two would get in each
+    /// other's way.
+    fn ask(call: wire.ToolCall, access: wire.Access) -> Option<str>
+    fn done(ticket: str)
 }
 
 /// The calls that wait, in the order they asked, and what the user allowed for the rest of this run.
@@ -20,7 +23,7 @@ const POLL_MS: u64 = 50
 
 /// Asks through events and reads the answers from the desk.
 pub layer DeskApprover(desk: std.sync.Shared<std.sync.Mutex<Desk>>): Approver needs { Host, Pause } {
-    fn ask(call: wire.ToolCall, access: wire.Access) -> bool {
+    fn ask(call: wire.ToolCall, access: wire.Access) -> Option<str> {
         let scope_key = allowed_key(call, access)
         let id = std.sync.Shared.with_mutex(desk) { mut d => d.approvals.join() }
         let shown = false
@@ -37,10 +40,13 @@ pub layer DeskApprover(desk: std.sync.Shared<std.sync.Mutex<Desk>>): Approver ne
             }
             if !Pause.wait(POLL_MS) { break }
         }
-        std.sync.Shared.with_mutex(desk) { mut d => d.approvals.leave(id) }
+        // Before the next call may ask, so that no one takes its question for the one that was answered.
         if shown { Host.emit(.CallAnswered { request_id: id.clone() }) }
-        yes
+        if !yes || access != .Screen { std.sync.Shared.with_mutex(desk) { mut d => d.approvals.leave(id) } }
+        if yes { .Some(id) } else { .None }
     }
+
+    fn done(ticket: str) { std.sync.Shared.with_mutex(desk) { mut d => d.approvals.leave(ticket) } }
 }
 
 /// Where a waiting call stands.
@@ -64,7 +70,8 @@ priv fn Approvals.look(mut a: Approvals, id: str, key: Option<str>) -> Turn {
     if key is .Some(k) && a.allowed.contains(k) { return .Answered(true) }
     if a.answers.remove(id) is .Some(answer) {
         if answer == .Always && key is .Some(k) { a.allowed.push(k.clone()) }
-        return .Answered(answer != .No)
+        // Where `Always` does not exist, a client that sends it anyway has not said yes to this call.
+        return .Answered(answer == .Once || (answer == .Always && key.is_some()))
     }
     if a.waiting.len() > 0 && a.waiting[0] == id { .Front } else { .Behind }
 }

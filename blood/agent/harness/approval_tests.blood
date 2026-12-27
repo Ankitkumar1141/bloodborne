@@ -41,7 +41,7 @@ priv fn run_calls(mode: wire.AgentMode, calls: Vec<(str, str)>, desk: std.sync.S
 // Runs `calls`, each a tool and its arguments, one after another in `mode`.
 priv fn asked(mode: wire.AgentMode, calls: Vec<(str, str)>, given: Vec<wire.Approval>, replies: Vec<wire.AssistantMessage> = []) -> Asked {
     let specs = mixed_specs()
-    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL] { specs.push(wire.ToolSpec { name: name.clone(), description: "Desktop", schema: "{}", access: .Screen }) }
+    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL, "a_new_one"] { specs.push(wire.ToolSpec { name: name.clone(), description: "Desktop", schema: "{}", access: .Screen }) }
     let shared = std.sync.Shared.new_mutex(Stage { specs, replies: replies.clone() })
     defer std.sync.Shared.release_mutex(move shared)
     let desk = std.sync.Shared.new_mutex(Desk {})
@@ -103,12 +103,12 @@ test "a subagent starts without a question, and its own calls ask" {
     assert a.ran.is_empty() && a.results == ["could not"]
 }
 
-test "a desktop tool asks every time in build and ask mode, whatever the answer was" {
-    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL] {
+test "a desktop tool asks every time in build and ask mode, and only a yes to this call is a yes" {
+    for name in [wire.SCREENSHOT_TOOL, wire.KEYBOARD_TOOL, "a_new_one"] {
         for mode in [wire.AgentMode.Build, .Ask] {
             let a = asked(mode, [(name.clone(), "{}"), (name.clone(), "{}"), (name.clone(), "{}")], [.Always, .Once, .No])
             assert a.questions == ["$name: ", "$name: ", "$name: "]
-            assert a.ran == [name.clone(), name.clone()] && a.approved == [true, true]
+            assert a.ran == [name.clone()] && a.approved == [true] && a.results[0].contains("did not allow this call")
             assert a.results[2].contains("did not allow this call")
         }
         let stopped = asked(.Build, [(name.clone(), "{}")], [])
@@ -168,4 +168,43 @@ test "tools learn that a program keeps its own copy of the conversation" {
 test "modes and answers survive their names" {
     for m in [wire.AgentMode.Build, .Ask, .Plan] { assert wire.agent_mode_from(m.name()) == .Some(m) }
     for a in [wire.Approval.Once, .Always, .No] { assert wire.approval_from(a.name()) == .Some(a) }
+}
+
+test "the next question waits until a call that uses the screen is done" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for access in [wire.Access.Screen, .Execute] {
+            let desk = std.sync.Shared.new_mutex(Desk {})
+            defer std.sync.Shared.release_mutex(move desk)
+            let given: Vec<wire.Approval> = [.Once]
+            let answers = std.sync.Shared.new_mutex(given)
+            defer std.sync.Shared.release_mutex(move answers)
+            let output: std.sync.Channel<wire.Event> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move output)
+            provide { DeskAbort(desk), DeskHost(desk, output), Answering(desk, answers) } {
+                provide { DeskApprover(desk) } {
+                    let ticket = Approver.ask(wire.ToolCall { id: "c", name: "t", args: "{}" }, access) ?? ""
+                    // Only the first that waits is asked about.
+                    let waits = std.sync.Shared.with_mutex(desk) { mut d => d.approvals.waiting.len() }
+                    assert ticket == "ask-1" && waits == (if access == .Screen { 1u64 } else { 0u64 })
+                    Approver.done(ticket)
+                    assert std.sync.Shared.with_mutex(desk) { mut d => d.approvals.waiting.is_empty() }
+                }
+            }
+        }
+    }
+}
+
+test "only the newest screenshot is sent again, and none to another provider or a summary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = Core { session: Session.start("/w", .Some("/s"), "id", .None), model: test_model() }
+        for title in ["FIRST", "SECOND"] {
+            let _ = core.keep(.ToolResult(wire.ToolResult { call_id: title.clone(), tool: "screenshot", content: [.Text { text: title.clone() }, .Image { data: "UElY", mime: "image/png" }] }))?
+        }
+        let sent = core.session.messages()
+        assert sent[0] is .ToolResult(r) && content_text(r.content, "").contains("not kept") && r.content.len() == 1
+        assert sent[1] is .ToolResult(r) && content_text(r.content, "") == "SECOND" && r.content.len() == 2
+        assert transcript_text(sent).contains("A screenshot was here") && !transcript_text(sent).contains("SECOND")
+        core.forget_screenshots()
+        assert core.session.messages()[1] is .ToolResult(r) && r.content.len() == 1 && !content_text(r.content, "").contains("SECOND")
+    }
 }

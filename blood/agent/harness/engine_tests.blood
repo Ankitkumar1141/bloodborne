@@ -198,3 +198,14 @@ test "the live pause waits out its time and stops at an abort" {
         }
     }
 }
+
+test "a screenshot does not go to a provider the user picks later" {
+    let look = wire.ToolSpec { name: "screenshot", description: "", schema: "{}", access: .Read }
+    let other = wire.Model { provider: "other", ..test_model() }
+    let picture = wire.ToolOutcome { content: [.Text { text: "SECRET" }, .Image { data: "UElY", mime: "image/png" }] }
+    let stage = Stage { specs: [look], outcomes: [picture], models: [other.clone()], replies: [call_tool("c", "screenshot", "{}")] }
+    let s = served(stage, test_setup(), [.Prompt { text: "a", images: [] }, .SetModel { provider: "other", id: other.id.clone() }, .Prompt { text: "b", images: [] }])
+    let results: Vec<str> = []
+    for r in s.stage.requests { for m in r.messages { if m is .ToolResult(t) { results.push(content_text(t.content, "")) } } }
+    assert results.len() == 2 && results[0] == "SECRET" && results[1].contains("not kept") && s.stage.requests[2].model.provider == "other"
+}

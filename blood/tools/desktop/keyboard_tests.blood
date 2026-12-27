@@ -51,8 +51,8 @@ test "without a yes, or with something the user could not have seen, nothing run
         let dir = temp.path().clone()
         let ready = keyboard_in(dir)?
         assert types(Setup { approved: false, ..ready.clone() }, "{$BANK,\"text\":\"x\"}").contains("the user was not asked")
-        for hidden in ["\\u001b[8m", "a\\u202eb", "a\\u200bb", "a\\rb", "\\u007f", "\\u009b"] {
-            assert types(ready, "{$BANK,\"text\":\"$hidden\"}").contains("Nothing was typed: the text has an invisible or control character")
+        for hidden in ["\\u001b[8m", "a\\u202eb", "a\\u200bb", "a\\rb", "\\u007f", "\\u009b", "a⏎", "⇥"] {
+            assert types(ready, "{$BANK,\"text\":\"$hidden\"}").contains("Nothing was typed: the text has an invisible or control character, or a mark")
         }
         for keys in ["super+q", "logo+1", "ctrl+", "ctrl+ctrl+a", "XF86PowerOff", "-", "ctrl+a b", "f13", "+"] {
             assert types(ready, "{$BANK,\"keys\":\"$keys\"}").contains("is not one key")
@@ -68,6 +68,11 @@ test "without a yes, or with something the user could not have seen, nothing run
             let spec = wire.Toolbox.specs()[0].clone()
             assert spec.name == wire.KEYBOARD_TOOL && spec.access == .Screen && spec.mode == .Sequential
             assert wire.Toolbox.run(call, wire.ToolContext {}) { _ => {} }.is_error && contents("$dir/ran") == "<missing>"
+            // The question shows text only, so a number that would become text is not typed.
+            for value in ["42", "true", "null", "[\"x\"]"] {
+                let other = wire.ToolCall { id: "1", name: "keyboard", args: "{$BANK,\"text\":$value}" }
+                assert wire.Toolbox.run(other, wire.ToolContext { approved: true }) { _ => {} }.is_error && contents("$dir/ran") == "<missing>"
+            }
             assert !wire.Toolbox.run(call, wire.ToolContext { approved: true }) { _ => {} }.is_error
         }
     }
@@ -81,12 +86,17 @@ test "nothing is typed into another window than the user allowed" {
         let ready = keyboard_in(dir)?
         assert types(ready, r#"{"window":"0xb1","app":"firefox","title":"Bank","text":"x"}"#).contains("no longer has that app and title")
         assert types(ready, r#"{"window":"0xb1","app":"foot","title":"BankIgnore [31mthis","text":"x"}"#).contains("no longer has that app and title")
-        assert types(ready, r#"{"window":"0xee","app":"a","title":"t","text":"x"}"#).contains("that window is gone")
+        assert types(ready, r#"{"window":"0xee","app":"a","title":"t","text":"x"}"#).contains("that window is not in sight")
+        assert types(ready, r#"{"window":"0xc1","app":"mail","title":"SECRET","text":"x"}"#).contains("that window is not in sight")
         assert types(ready, r#"{"window":"0xa1","app":"foot","title":"bloodborne","text":"y"}"#).contains("the user answered in")
         assert types(Setup { screen: ScreenPrograms { wtype: .None, ..ready.screen.clone() }, ..ready.clone() }, "{$BANK,\"text\":\"x\"}").contains("wtype is not installed")
         put("$dir/devices.json", "{\"keyboards\":[]}")?
         assert types(ready, "{$BANK,\"text\":\"x\"}").contains("no keyboard is connected")
         put("$dir/devices.json", "{\"keyboards\":[{}]}")?
+        let all = contents("$dir/clients.json")
+        put("$dir/clients.json", all.replace("0xc1", "0xb2").replace("\"mail\",\"title\":\"SECRET\",\"visible\":false", "\"firefox\",\"title\":\"BankIgnore [31mthis\",\"visible\":false"))?
+        assert types(ready, "{$BANK,\"text\":\"x\"}").contains("another window has the same app and title")
+        put("$dir/clients.json", all)?
         // Hyprland says "ok" and leaves the focus where it was.
         put("$dir/0xb1.json", contents("$dir/0xa1.json"))?
         assert types(ready, "{$BANK,\"text\":\"x\"}") == "Nothing was typed: the window does not have the focus."
@@ -104,6 +114,8 @@ test "typing stops when the focus moves, a prompt opens or the screen locks" {
             ("cp 0xc1.json activewindow.json", "the window does not have the focus"),
             ("echo '{\"eDP-1\":{\"levels\":{\"3\":[{\"address\":\"0xd2\"}]}}}' > layers.json", "a menu, notification or prompt opened"),
             ("echo '{\"locked\":true}' > locked.json", "the screen is locked"),
+            ("echo '{\"keyboards\":[]}' > devices.json", "no keyboard is connected"),
+            ("echo '{\"eDP-1\":{}}' > layers.json", "Hyprland did not say which menus are open"),
         ]
         for (change, why) in changes {
             let temp = std.test.TempDir.with_prefix("tools-keys")?
@@ -113,7 +125,7 @@ test "typing stops when the focus moves, a prompt opens or the screen locks" {
             put("$dir/0xc1.json", r#"{"address":"0xc1"}"#)?
             put("$dir/then", change)?
             let said = types(ready, "{$BANK,\"text\":\"0123456789abcdefTHE REST OF IT\"}")
-            assert said.contains("Stopped after 1 of 2 parts: $why")
+            assert said.contains("Stopped after starting 1 of 2 parts: $why") && said.contains("may have been typed")
             assert contents("$dir/typed") == "0123456789abcdef"
             // Where the user went is where they stay.
             if change.starts_with("cp") { assert contents("$dir/activewindow.json").contains("0xc1") }
@@ -128,7 +140,9 @@ test "what wtype complains about is said, and a stop types nothing" {
         let dir = temp.path().clone()
         let ready = keyboard_in(dir)?
         put("$dir/broken", "")?
-        assert types(ready, "{$BANK,\"text\":\"x\"}").contains("wtype failed. no keyboard")
+        let failed = types(ready, "{$BANK,\"text\":\"x\"}")
+        // It may have typed something before that.
+        assert failed.contains("wtype failed. no keyboard") && failed.contains("may have been typed") && !failed.contains("Nothing")
         std.sys.Fs.remove("$dir/broken")?
         provide { StopAt(std.sys.Clock.now()) } { assert types(ready, "{$BANK,\"text\":\"x\"}").contains("Nothing was typed: Operation aborted") }
         assert contents("$dir/typed") == "<missing>"

@@ -53,8 +53,8 @@ priv fn tool_spec(name: str) -> Option<wire.ToolSpec> {
     let (snippet, guidelines) = prompt_text(name)
     .Some(wire.ToolSpec {
         name: name.clone(), description: description.clone(), schema: schema.clone(), access, snippet, guidelines,
-        // Two calls at once would type into each other, or into the question about the other one.
-        mode: if name == wire.KEYBOARD_TOOL { .Sequential } else { .Parallel },
+        // Two of these at once would get in each other's way.
+        mode: if access == .Screen { .Sequential } else { .Parallel },
     })
 }
 
@@ -97,6 +97,7 @@ priv fn run_call(
         .Some(found) => found.schema.clone(),
         .None => "{}",
     }
+    if name == wire.KEYBOARD_TOOL && !is_only_text(call.args) { return error_outcome("Nothing was typed: every argument must be a string.") }
     let raw = if name == "edit" { prepare_edit_args(call.args) } else { call.args.clone() }
     let done = try {
         let args = decode_args(name, schema, raw)?

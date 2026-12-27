@@ -105,8 +105,20 @@ test "the whole call is shown, or how much of it is not" {
 test "what would be typed is shown with its window, and enter and tab can be seen" {
     let args = "{\"window\":\"0xb1\",\"app\":\"foot\",\"title\":\"notes\",\"text\":\"a\\tb\\n\"}"
     let shown = call_text("keyboard", args, 9)
-    assert shown.starts_with("Into the window \"notes\" of foot:|a⇥b⏎|⏎ presses Enter, which may send or run|it.|")
+    assert shown.starts_with("Into the window \"notes\" of foot:|\"a⇥b⏎|\"|⏎ presses Enter, which may send or run|it.|")
     assert call_text("keyboard", "{\"app\":\"foot\",\"title\":\"n\",\"keys\":\"ctrl+s\"}", 9).contains("|Press ctrl+s|")
+}
+
+test "what did not fit on the screen cannot be allowed" {
+    let args = "{\"app\":\"foot\",\"title\":\"n\",\"text\":\"${"x ".repeat(249)}\\n\"}"
+    for (height, answer) in [(24u64, "ask-1 no"), (60, "ask-1 once")] {
+        let ui = ready_ui()
+        let _ = ui.event(.CallWaits { request_id: "ask-1", call: wire.ToolCall { id: "c", name: "keyboard", args: args.clone() }, always: "" })
+        let transcript = Transcript {}
+        let _ = compose(mut ui, mut transcript, 60, height, 0)
+        let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+        assert answers(press(mut ui, enter(), 0)) == [answer.clone()]
+    }
 }
 
 test "the question is drawn with the command and the three answers" {

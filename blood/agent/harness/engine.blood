@@ -423,6 +423,8 @@ priv fn Engine.set_model(mut e: Engine, provider: str, id: str) needs { Host, wi
 }
 
 priv fn Engine.use_model(mut e: Engine, m: wire.Model) {
+    // The user allowed a picture for the company behind the model they had.
+    if e.core.model.provider != m.provider || e.core.model.api != m.api { e.core.forget_screenshots() }
     e.core.model = m.clone()
     e.core.compaction = e.setup.settings.compaction_for(m.provider, m.id)
     if e.auto_compaction is .Some(on) { e.core.compaction.enabled = on }

@@ -47,6 +47,8 @@ pub struct Ui {
     pub overlay: Option<Overlay> = .None
     /// The call that waits for an answer in Ask mode.
     pub asking: Option<Asking> = .None
+    /// Whether the last frame had no room for the whole question.
+    pub asking_cut: bool = false
     /// The mode to go back to from Plan mode, so that a look at a plan does not end Ask mode.
     pub work_mode: wire.AgentMode = .Build
     pub screen: Option<Screen> = .None

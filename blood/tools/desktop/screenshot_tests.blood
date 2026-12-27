@@ -19,7 +19,7 @@ echo "grim $$*" >> ran
 cat picture
 """
 
-const TWO_MONITORS: str = r#"[{"name":"HDMI-A-1","focused":false},{"name":"eDP-1","focused":true,"dpmsStatus":true}]"#
+const TWO_MONITORS: str = r#"[{"id":0,"name":"HDMI-A-1","focused":false},{"id":1,"name":"eDP-1","focused":true,"dpmsStatus":true}]"#
 
 // A setup whose programs are scripts in `dir`, for a call the user has allowed.
 priv fn screen_in(dir: str) -> Setup needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } fails { std.sys.IoError, image.Error } {
@@ -98,11 +98,27 @@ test "what goes wrong is said, and no other monitor is taken instead" {
         assert settled(look(ready)).contains("did not return a picture")
         put("$dir/monitors.json", r#"[{"name":"HDMI-A-1","focused":false}]"#)?
         assert settled(look(ready)).contains("no focused monitor")
-        put("$dir/monitors.json", r#"[{"name":"eDP-1","focused":true,"dpmsStatus":false}]"#)?
+        put("$dir/monitors.json", r#"[{"id":1,"name":"eDP-1","focused":true,"dpmsStatus":false}]"#)?
         assert settled(look(ready)).contains("the monitor is asleep")
         put("$dir/no-session", "")?
         put("$dir/monitors.json", "HYPRLAND_INSTANCE_SIGNATURE not set!")?
-        assert settled(look(ready)).contains("not over SSH.\nHYPRLAND_INSTANCE_SIGNATURE not set!")
+        assert settled(look(ready)).contains("not over SSH.")
+    }
+}
+
+test "windows on another monitor, and what Hyprland said when it cannot be read, are not told" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-screen")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let ready = screen_in(dir)?
+        // The focus went to the other monitor between two questions to Hyprland.
+        put("$dir/activewindow.json", r#"{"address":"0xc2","class":"mail","title":"SECRET","monitor":0}"#)?
+        let moved = settled(look(ready))
+        assert moved.contains("monitor eDP-1") && moved.contains("firefox") && !moved.contains("SECRET")
+        put("$dir/clients.json", "[{\"title\":\"SECRET\"")?
+        let broken = settled(look(ready))
+        assert broken.contains("did not answer") && !broken.contains("SECRET")
     }
 }
 
@@ -113,7 +129,7 @@ test "stopping during the delay takes no picture" {
         let dir = temp.path().clone()
         let ready = screen_in(dir)?
         provide { StopAt(std.sys.Clock.now() + 50000000) } {
-            assert settled(look(ready, "{\"delay\":10}")) == "No screenshot was taken: Operation aborted"
+            assert settled(look(ready, "{\"delay\":10}")) == "No screenshot: Operation aborted"
         }
         assert contents("$dir/ran") == "<missing>"
     }

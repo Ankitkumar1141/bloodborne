@@ -116,3 +116,15 @@ pub enum Message {
     Shell(ShellRun)
     Summary(Summary)
 }
+
+/// The result as it may be kept or handed on: a line in place of what a screenshot showed. Why there is no screenshot is
+/// no secret.
+pub fn ToolResult.without_screenshot(r: ToolResult) -> ToolResult {
+    if r.tool != SCREENSHOT_TOOL || r.is_error { return r.clone() }
+    ToolResult { content: [.Text { text: "[A screenshot was here. It is not kept in the session.]" }], details: "null", ..r.clone() }
+}
+
+/// See `ToolResult.without_screenshot`. Other messages stay as they are.
+pub fn Message.without_screenshot(m: Message) -> Message {
+    if m is .ToolResult(r) { .ToolResult(r.without_screenshot()) } else { m.clone() }
+}

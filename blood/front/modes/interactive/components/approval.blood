@@ -37,7 +37,12 @@ pub fn drop_asking(mut ui: Ui, request_id: str) {
 pub fn answer_asking(mut ui: Ui, answer: wire.Approval, mut effects: Vec<Effect>) {
     let .Some(asking) = ui.asking.clone() else { return }
     ui.asking = .None
-    effects.push(.Send(.AnswerCall { request_id: asking.request_id.clone(), answer }))
+    let given = answer
+    if ui.asking_cut && asking.always.is_empty() && answer != .No {
+        given = .No
+        ui.view.note("Not allowed: the question did not fit, so you could not see all of it. Make the terminal larger and ask again.", true)
+    }
+    effects.push(.Send(.AnswerCall { request_id: asking.request_id.clone(), answer: given }))
 }
 
 priv fn asking_title(call: wire.ToolCall) -> str {
@@ -48,6 +53,16 @@ priv fn asking_title(call: wire.ToolCall) -> str {
         "keyboard" => "Type this for you?",
         _ => "Allow ${safe_one(call.name)}?",
     }
+}
+
+/// Rows for the call when the picker has `count` choices: title, choices, keys, edges and the rows around them stay.
+pub fn asking_room(count: u64, height: u64) -> u64 { height.saturating_sub(count + 12) }
+
+/// Notes whether part of the question is out of sight at this size.
+pub fn note_asking(mut ui: Ui, width: u64, height: u64) {
+    ui.asking_cut = if ui.asking is .Some(asking) && ui.overlay is .Some(o) {
+        asking_rows(asking.call, width, 0).len() > asking_room(o.picker.items.len(), height)
+    } else { false }
 }
 
 /// What would run, as rows of at most `width` cells. If it takes more than `most` rows, the last one says how many
@@ -88,17 +103,19 @@ priv fn asking_text(call: wire.ToolCall) -> Vec<(str, Tok)> {
             // The model may send the number as text, which the tool takes too.
             let delay = safe_one(if args.get_view("delay") is .Some(d) && !d.is_null() { d.as_str() ?? d.encode() } else { "0" })
             let when = if delay == "0" { "now" } else { "$delay seconds after you allow it" }
-            out.push(("Takes one picture of the whole focused monitor $when, and sends it with the names of the windows on it to the company behind the current model. The session file does not keep the picture, but it does keep what the model says about it.", .Text))
+            out.push(("Takes one picture of the whole focused monitor $when, and sends it with the names of the windows on it to the company behind the current model, again with each request until the next screenshot. The session file does not keep the picture, but it does keep what the model says about it.", .Text))
         }
         "keyboard" => {
-            // The tool refuses characters that cannot be seen here, and a window that has another app or title.
+            // The tool refuses what cannot be told from this: characters that cannot be seen, the marks for Enter
+            // and Tab, anything that is not text, and a window with another app or title or with a double.
             out.push(("Into the window \"${safe_one(text_arg(args, "title"))}\" of ${safe_one(text_arg(args, "app"))}:", .Text))
             // Marked before anything is made safe to draw, which turns tabs into spaces.
             let text = (if args.get_view("text") is .Some(t) { t.as_str() ?? "" } else { "" }).replace("\t", "⇥").replace("\n", "⏎\n")
-            if !text.is_empty() { out.push((safe(text).trim_end(), .ToolDiffAdded)) }
+            // In quotes, so that spaces at the end can be seen.
+            if !text.is_empty() { out.push((safe("\"$text\""), .ToolDiffAdded)) }
             if !text_arg(args, "keys").is_empty() { out.push(("Press ${safe_one(text_arg(args, "keys"))}", .ToolDiffAdded)) }
             if text.contains("\n") { out.push(("⏎ presses Enter, which may send or run it.", .Warning)) }
-            out.push(("The session file keeps this text and the window's title.", .Muted))
+            out.push(("If a menu or prompt takes the keyboard meanwhile, it can get some of this. The session file keeps it, with the window's title.", .Muted))
         }
         _ => {}
     }

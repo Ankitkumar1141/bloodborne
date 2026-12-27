@@ -25,9 +25,8 @@ priv fn hyprland_json(setup: Setup, what: str) -> std.json.Value
     needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     let ran = run_screen_program(setup, desktop_program(setup.screen.hyprctl, "hyprctl")?, [what.clone(), "-j"], "")?
     if ran.ok && (try std.json.Value.parse(std.text.from_utf8_lossy(ran.out.view_of()))) is .Ok(answer) { return answer.clone() }
-    // Without a session `hyprctl` explains itself in plain text, on its standard output.
-    let why = "${std.text.from_utf8_lossy(ran.out.view_of())}\n${complaint(ran)}".trim()
-    fail Refusal { message: "Hyprland did not answer. Start Bloodborne from a terminal on the desktop, not over SSH.\n${truncate_head(why, 5, 500).content}" }
+    // Not what it did answer: errors are kept in the session, and there may be window titles in it.
+    fail Refusal { message: "Hyprland did not answer `hyprctl $what -j`. Start Bloodborne from a terminal on the desktop, not over SSH." }
 }
 
 priv fn opt_bool(value: std.json.Value, key: str) -> Option<bool> {
@@ -72,7 +71,7 @@ priv fn run_screen_program(setup: Setup, program: str, args: Vec<str>, input: st
     while pipes.out_open || pipes.err_open {
         if wire.Abort.requested() { problem = "Operation aborted" }
         if std.sys.Clock.now() >= deadline { problem = "$program did not finish in 10 seconds." }
-        if pipes.out.len() > LARGEST_PICTURE { problem = "The picture is too large." }
+        if pipes.out.len() + pipes.err.len() > LARGEST_PICTURE { problem = "The picture is too large." }
         if !problem.is_empty() { break }
         if input_open {
             feed(mut child, mut pipes)
