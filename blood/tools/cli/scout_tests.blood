@@ -176,14 +176,16 @@ test "blood_scout returns compiler declarations and callers in a real Blood pack
         let temp = std.test.TempDir.with_prefix("tools-scout-realblood")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
+        // Newer compilers refuse a cache inside the package, so the home that holds it is a folder of its own.
+        let home = std.test.TempDir.with_prefix("tools-scout-realblood-home")?
+        defer std.test.TempDir.close_quiet(move home)
+        let empty_home = home.path().clone()
         std.sys.Fs.make_dir_all("$dir/src")?
         put("$dir/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n")?
         put("$dir/src/lib.blood", "namespace demo\n\npub fn helper() -> i64 { 1 }\n\npub fn caller_fn() -> i64 { helper() }\n")?
         assert find_blood_workspace(dir, dir, "src") == .Some((dir.clone(), "src"))
         let .Some(blood_bin) = find_blood_on_path() else { return }
         let stub_bin = "$dir/bin"
-        let empty_home = "$dir/home"
-        std.sys.Fs.make_dir_all(empty_home)?
         write_stub_cli_tools(stub_bin)?
         let blood_dir = parent_or_root(blood_bin)
         let setup = setup_in(dir)
