@@ -28,7 +28,7 @@ pub fn open_scoped_models(mut ui: Ui, mut effects: Vec<Effect>) {
 pub fn ScopedModelsScreen.key(mut s: ScopedModelsScreen, mut ui: Ui, event: terminal.Event, mut effects: Vec<Effect>) -> bool {
     let keys = ui.keys.clone()
     let last = s.shown.len().saturating_sub(1)
-    if is_ctrl(event, 'a') {
+    if keys.is(event, "app.models.enableAll") {
         if s.picked.len() == ui.view.models.items.len() {
             s.picked = []
         } else {
@@ -36,7 +36,7 @@ pub fn ScopedModelsScreen.key(mut s: ScopedModelsScreen, mut ui: Ui, event: term
             for m in ui.view.models.items { all.push("${m.provider}/${m.id}") }
             s.picked = all
         }
-    } else if is_ctrl(event, 's') {
+    } else if keys.is(event, "app.models.save") {
         effects.push(.Send(.SetScopedModels { ids: s.picked.clone(), persist: true }))
         return false
     } else if is_space(event) && s.query.text.is_empty() {
@@ -86,9 +86,9 @@ pub fn ScopedModelsScreen.panel(s: ScopedModelsScreen, ui: Ui, width: u64, heigh
     foot.space(roomy(height))
     foot.keys(width, [
         ("space", "toggle"),
-        ("ctrl+a", "all or none"),
+        (ui.keys.label("app.models.enableAll"), "all or none"),
         (ui.keys.label("tui.select.confirm"), "apply"),
-        ("ctrl+s", "save"),
+        (ui.keys.label("app.models.save"), "save"),
         (ui.keys.label("tui.select.cancel"), "cancel"),
     ])
     foot.close()

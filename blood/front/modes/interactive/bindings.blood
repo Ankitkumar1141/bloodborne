@@ -2,7 +2,7 @@
 namespace front
 
 // Action id, default chords separated by spaces, and what `/hotkeys` says it does.
-priv const ACTIONS: [(str, str, str); 91] = [
+priv const ACTIONS: [(str, str, str); 70] = [
     ("tui.editor.cursorUp", "up", "Move cursor up"),
     ("tui.editor.cursorDown", "down", "Move cursor down"),
     ("tui.editor.historyPrevious", "", "Previous prompt"),
@@ -15,8 +15,6 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("tui.editor.cursorLineEnd", "end ctrl+e", "Move to line end"),
     ("tui.editor.jumpForward", "ctrl+]", "Jump forward to character"),
     ("tui.editor.jumpBackward", "ctrl+alt+]", "Jump backward to character"),
-    ("tui.editor.pageUp", "pageUp ctrl+pageUp", "Page up in editor"),
-    ("tui.editor.pageDown", "pageDown ctrl+pageDown", "Page down in editor"),
     ("tui.editor.deleteCharBackward", "backspace shift+backspace", "Delete character backward"),
     ("tui.editor.deleteCharForward", "delete shift+delete ctrl+d", "Delete character forward"),
     ("tui.editor.deleteWordBackward", "ctrl+w alt+backspace", "Delete word backward"),
@@ -29,7 +27,6 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("tui.input.newLine", "shift+enter ctrl+j", "New line"),
     ("tui.input.submit", "enter", "Submit"),
     ("tui.input.tab", "tab", "Complete"),
-    ("tui.input.copy", "ctrl+c", "Copy selection"),
     ("tui.select.up", "up", "Selection up"),
     ("tui.select.down", "down", "Selection down"),
     ("tui.select.pageUp", "pageUp", "List page up"),
@@ -42,8 +39,6 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("tui.altScreen.halfPageDown", "", "Scroll down half a page"),
     ("tui.altScreen.lineUp", "", "Scroll up one line"),
     ("tui.altScreen.lineDown", "", "Scroll down one line"),
-    ("tui.altScreen.previousPrompt", "ctrl+shift+up ctrl+up", "Previous prompt in transcript"),
-    ("tui.altScreen.nextPrompt", "ctrl+shift+down ctrl+down", "Next prompt in transcript"),
     ("tui.altScreen.top", "ctrl+home", "Scroll to top"),
     ("tui.altScreen.bottom", "ctrl+end", "Follow new output"),
     ("tui.altScreen.search", "ctrl+shift+f", "Search the transcript"),
@@ -57,8 +52,6 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("app.editor.external", "ctrl+g", "External editor"),
     ("app.clipboard.pasteImage", "ctrl+v", "Paste image"),
     ("app.session.new", "", "New session"),
-    ("app.session.tree", "", "Session tree"),
-    ("app.session.fork", "", "Fork session"),
     ("app.session.resume", "", "Resume session"),
     ("app.session.togglePath", "ctrl+p", "Toggle path display"),
     ("app.session.toggleSort", "ctrl+s", "Toggle sort"),
@@ -68,7 +61,6 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("app.model.cycleBackward", "shift+ctrl+p", "Previous model"),
     ("app.thinking.cycle", "shift+tab", "Cycle thinking level"),
     ("app.agent.cycle", "tab", "Switch to Plan agent mode and back"),
-    ("app.thinking.save", "ctrl+s", "Save thinking level"),
     ("app.thinking.toggle", "ctrl+t", "Show or hide thinking"),
     ("app.tools.expand", "ctrl+o", "Expand or collapse tool output"),
     ("app.message.copy", "ctrl+x", "Copy last response"),
@@ -77,23 +69,10 @@ priv const ACTIONS: [(str, str, str); 91] = [
     ("app.session.rename", "ctrl+r", "Rename session"),
     ("app.session.delete", "ctrl+d", "Delete session"),
     ("app.session.deleteNoninvasive", "ctrl+backspace", "Delete session when the query is empty"),
-    ("app.tree.foldOrUp", "ctrl+left alt+left", "Fold tree branch or move up"),
-    ("app.tree.unfoldOrDown", "ctrl+right alt+right", "Unfold tree branch or move down"),
-    ("app.tree.editLabel", "shift+l", "Edit tree label"),
-    ("app.tree.toggleLabelTimestamp", "shift+t", "Toggle tree label timestamps"),
-    ("app.tree.filter.default", "ctrl+d", "Tree filter: default view"),
-    ("app.tree.filter.noTools", "ctrl+t", "Tree filter: hide tool results"),
-    ("app.tree.filter.userOnly", "ctrl+u", "Tree filter: user messages only"),
-    ("app.tree.filter.labeledOnly", "ctrl+l", "Tree filter: labeled entries only"),
-    ("app.tree.filter.all", "ctrl+a", "Tree filter: show all entries"),
-    ("app.tree.filter.cycleForward", "ctrl+o", "Tree filter: cycle forward"),
-    ("app.tree.filter.cycleBackward", "shift+ctrl+o", "Tree filter: cycle backward"),
+    ("app.tree.editLabel", "ctrl+l", "Edit tree label"),
+    ("app.tree.summarize", "ctrl+s", "Summarize branch and navigate"),
     ("app.models.save", "ctrl+s", "Save model selection"),
-    ("app.models.enableAll", "ctrl+a", "Enable all models"),
-    ("app.models.clearAll", "ctrl+x", "Clear all models"),
-    ("app.models.toggleProvider", "ctrl+p", "Toggle all models for provider"),
-    ("app.models.reorderUp", "alt+up", "Move model up in order"),
-    ("app.models.reorderDown", "alt+down", "Move model down in order"),
+    ("app.models.enableAll", "ctrl+a", "Toggle all models"),
 ]
 
 priv struct Binding {

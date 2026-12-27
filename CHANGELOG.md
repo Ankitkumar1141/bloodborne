@@ -25,6 +25,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - Stop `write` from replacing a file that changed since the model last saw it.
 - Stop MCP calls that still wait their turn when you press `Esc`.
 - Reconnect to an MCP server that died, on the next call to it.
+- Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.
 
 ## [0.4.0] - 2026-12-24
 
