@@ -27,6 +27,8 @@ priv fn script(kind: str, prompt: str) -> Vec<wire.Event> {
     let user: wire.Message = .User { content: [.Text { text: prompt.clone() }], at_ms: 1 }
     let done = if kind == "error" {
         reply("", .Error, .Some("bad key"))
+    } else if kind == "aborted" {
+        reply("", .Aborted, .None)
     } else if kind == "length" {
         reply("cut", .Length, .None)
     } else {
@@ -96,6 +98,16 @@ test "text mode reports a truncated reply" {
         assert ran.code == 1
         assert ran.out == "cut\n"
         assert ran.err == "Response was truncated: the model reached its output token limit.\n"
+    }
+}
+
+test "json mode exits 1 on an error, abort or truncation and keeps the event stream" {
+    for reason in ["error", "aborted", "length"] {
+        provide { std.tasks.PoolTasks, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            let ran = run_script(reason, .Json, ["x"])?
+            assert ran.code == 1 && ran.err.is_empty()
+            assert ran.out.contains("\"stopReason\":\"$reason\"") && ran.out.contains("agent_settled")
+        }
     }
 }
 
