@@ -23,3 +23,17 @@ test "slash settings with key and value sends SetSetting directly" {
     let fx = press(mut ui, enter(), 0)
     assert fx.len() == 1 && fx[0] is .Send(.SetSetting { key: "retry.enabled", value: "false", project: false })
 }
+
+// #6
+test "the settings screen has no share destination row" {
+    let ui = ready_ui()
+    let _ = keys_in(mut ui, "/settings")
+    let _ = press(mut ui, enter(), 0)
+    let _ = ui.event(.Settings { json: "{}" })
+    let cache = Transcript {}
+    let shown = joined(compose(mut ui, mut cache, 100, 40, 0).rows)
+    assert shown.contains("Hide thinking block") && shown.contains("Tree filter mode") && !shown.contains("Share destination")
+    let _ = keys_in(mut ui, "share")
+    let found = joined(compose(mut ui, mut cache, 100, 40, 0).rows)
+    assert found.contains("No matching settings")
+}

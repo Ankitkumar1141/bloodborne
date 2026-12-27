@@ -75,6 +75,8 @@ pub struct Ui {
     pub show_header: bool = true
     /// The `doubleEscapeAction` setting: `tree` (also when empty), `fork` or `none`.
     pub double_escape: str = ""
+    /// The `treeFilterMode` setting: the filter `/tree` opens with.
+    pub tree_filter: TreeFilter = .Default
     /// The terminal scrolls the session itself, so there is nothing to scroll or search here.
     pub scrollback: bool = false
     /// How pictures are drawn, their widest in cells, and the pixels of a cell.

@@ -33,7 +33,7 @@ priv const TREE_ROWS: u64 = 12
 
 /// Opens the session tree and requests all entries from the core.
 pub fn open_tree(mut ui: Ui, mut effects: Vec<Effect>) {
-    ui.screen = .Some(.Tree(TreeScreen {}))
+    ui.screen = .Some(.Tree(TreeScreen { filter: ui.tree_filter }))
     ui.completion = .None
     effects.push(.Send(.ListEntries))
 }
