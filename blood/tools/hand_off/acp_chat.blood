@@ -25,7 +25,8 @@ pub struct AcpAgent {
 /// The `acp` section of settings.json.
 pub struct AcpSettings {
     pub agents: Vec<AcpAgent> = []
-    pub auto_approve: bool = true
+    /// Whether an agent's own tools run when it asks. No mode of Bloodborne holds them back then.
+    pub auto_approve: bool = false
 }
 
 /// Parses the `acp` section from raw settings.json text. Missing or malformed entries are ignored.
@@ -66,9 +67,10 @@ pub fn parse_acp_settings(raw: str) -> AcpSettings {
 }
 
 /// Resolves each configured agent's executable path and drops agents whose command is not installed.
-pub fn resolve_acp_settings(raw: str) -> AcpSettings needs { std.sys.Env, std.sys.Fs } {
+/// Only the user's own file, `global`, can let agents approve their own tools: a project must not.
+pub fn resolve_acp_settings(raw: str, global: str) -> AcpSettings needs { std.sys.Env, std.sys.Fs } {
     let parsed = parse_acp_settings(raw)
-    let out = AcpSettings { auto_approve: parsed.auto_approve }
+    let out = AcpSettings { auto_approve: parse_acp_settings(global).auto_approve }
     for agent in parsed.agents {
         let .Some(path) = std.sys.which(agent.command, .BinaryOnly) else { continue }
         let ready = agent.clone()
@@ -221,7 +223,7 @@ priv struct GenericAcpRun {
     acp_session: str = ""
     thought_config_id: str = ""
     thought_level: str = ""
-    auto_approve: bool = true
+    auto_approve: bool
     seen: u64 = 0
     awaited: Vec<str> = []
     last_reply: str = ""
@@ -556,9 +558,7 @@ priv fn generic_acp_answer_request(mut run: GenericAcpRun, msg: std.json.Value) 
     let method = str_arg(msg, "method")
     if method == "session/request_permission" {
         let params = msg.get("params") ?? .Null
-        let tool_call = params.get("toolCall") ?? .Null
-        let encoded = tool_call.encode()
-        let ours = !run.bridges.is_empty() && (encoded.contains("MCP Tool ") || (encoded.contains("ServerName") && encoded.contains("blood")))
+        let ours = !run.bridges.is_empty() && acp_is_ours(params.get("toolCall") ?? .Null, run.bridges[0].specs)
         let allow = ours || run.auto_approve
         let kinds: Vec<str> = if allow { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] }
         let picked = acp_pick_option(params, kinds)

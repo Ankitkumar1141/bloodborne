@@ -275,10 +275,7 @@ priv fn acp_answer_request(mut run: AcpRun, msg: std.json.Value) {
     let method = str_arg(msg, "method")
     if method == "session/request_permission" {
         let params = msg.get("params") ?? .Null
-        let tool_call = params.get("toolCall") ?? .Null
-        let encoded = tool_call.encode()
-        let ours = encoded.contains("MCP Tool ") || (encoded.contains("ServerName") && encoded.contains("blood"))
-        let kinds: Vec<str> = if ours { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] }
+        let kinds: Vec<str> = if acp_is_ours(params.get("toolCall") ?? .Null, run.bridge.specs) { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] }
         let picked = acp_pick_option(params, kinds)
         if picked.is_empty() {
             acp_write(mut run, "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}")
@@ -289,6 +286,15 @@ priv fn acp_answer_request(mut run: AcpRun, msg: std.json.Value) {
         return
     }
     acp_write(mut run, "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+/// Whether a permission request is for one of the session's own tools, which Bloodborne asks about itself.
+/// The model writes a call's arguments, so only the fields that the agent fills in count, and only whole.
+fn acp_is_ours(tool_call: std.json.Value, specs: Vec<wire.ToolSpec>) -> bool {
+    let title = str_arg(tool_call, "title")
+    let input = tool_call.get("rawInput") ?? .Null
+    let through_agy = str_arg(tool_call, "name") == "call_mcp_tool" && str_arg(input, "ServerName") == BRIDGE_NAME
+    specs.any(|spec| title == "MCP Tool ${spec.name}" || title == "$BRIDGE_PREFIX${spec.name}" || (through_agy && str_arg(input, "ToolName") == spec.name))
 }
 
 fn acp_pick_option(params: std.json.Value, kinds: Vec<str>) -> str {

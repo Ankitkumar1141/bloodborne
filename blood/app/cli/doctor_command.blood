@@ -166,7 +166,7 @@ priv fn model_checks(a: Args, place: Place, setup: tools.Setup, settings: agent.
     }
     let claude_program = std.sys.which(tools.CLAUDE_PROGRAM, .BinaryOnly)
     let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
-    let acp_settings = tools.resolve_acp_settings(settings.raw)
+    let acp_settings = tools.resolve_acp_settings(settings.raw, settings.global)
     let models_store = std.path.join(place.agent_dir, "models-store.json")
     let models = provide {
         ai.Provider.Live(config.clone()),

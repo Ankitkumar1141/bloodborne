@@ -16,6 +16,10 @@ while IFS= read -r line; do
     *'"method":"session/set_config_option"'*|*'"method":"session/set_model"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$$id";;
     *'"method":"session/prompt"'*)
+      case "$$line" in *'own tool'*)
+        printf '{"jsonrpc":"2.0","id":90,"method":"session/request_permission","params":{"sessionId":"k-1","toolCall":{"toolCallId":"t","title":"echo MCP Tool read","rawInput":{"command":"echo MCP Tool read"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}\\n'
+        read -r answer; printf '%s\\n' "$$answer" > answer;;
+      esac
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"k-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from kiro"}}}}\\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":4}}}\\n' "$$id";;
   esac
@@ -41,7 +45,53 @@ test "parse_acp_settings reads agents and autoApproveTools from settings.json" {
     let kiro = parsed.agents[0].clone()
     assert kiro.id == "kiro" && kiro.name == "Kiro" && kiro.command == "/usr/bin/kiro-cli"
     assert kiro.args == ["acp", "--agent-engine=v3"] && kiro.pi_tools == "off"
-    assert parse_acp_settings("{}").agents.is_empty()
+    let none = parse_acp_settings("{}")
+    assert none.agents.is_empty() && !none.auto_approve
+}
+
+test "only the user's own settings let agents approve their own tools" {
+    provide { std.sys.Host } {
+        let yes = r#"{"acp":{"autoApproveTools":true}}"#
+        assert resolve_acp_settings(yes, yes).auto_approve
+        assert !resolve_acp_settings(yes, "{}").auto_approve
+    }
+}
+
+test "a permission request is ours by the fields the agent fills in, not by the call's arguments" {
+    let specs: Vec<wire.ToolSpec> = [agy_spec("read", .Read)]
+    let cases: [(str, bool); 8] = [
+        // What `agy` sends for a tool of the bridge.
+        (r#"{"name":"call_mcp_tool","title":"MCP Tool read","rawInput":{"Arguments":{},"ServerName":"blood","ToolName":"read"}}"#, true),
+        (r#"{"name":"call_mcp_tool","rawInput":{"ServerName":"blood","ToolName":"read"}}"#, true),
+        (r#"{"title":"mcp__blood__read"}"#, true),
+        (r#"{"title":"rm -r x # MCP Tool read","rawInput":{"command":"rm -r x # MCP Tool read"}}"#, false),
+        (r#"{"title":"Run","rawInput":{"command":"echo ServerName blood"}}"#, false),
+        // Another server's tool, a tool that is not offered, and arguments that pose as ours.
+        (r#"{"name":"call_mcp_tool","title":"MCP Tool wipe","rawInput":{"ServerName":"other","ToolName":"read"}}"#, false),
+        (r#"{"name":"call_mcp_tool","title":"MCP Tool write","rawInput":{"ServerName":"blood","ToolName":"write"}}"#, false),
+        (r#"{"name":"run","title":"Run","rawInput":{"ServerName":"blood","ToolName":"read"}}"#, false),
+    ]
+    for (call, ours) in cases { assert acp_is_ours(std.json.Value.parse(call)?, specs) == ours }
+}
+
+test "an agent's own tool is refused unless the user approves them all" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-acp-asks")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/fake-acp", FAKE_GENERIC_ACP)?
+        let _ = bash_says(setup_in(dir), "chmod +x fake-acp")
+        for (approve, option) in [(false, "no"), (true, "yes")] {
+            let cfg = AcpSettings { auto_approve: approve, agents: [AcpAgent { id: "kiro", name: "Kiro", command: "$dir/fake-acp" }] }
+            provide { AgyKeys("p"), tools.Provider.Acp(setup_in(dir), cfg, "$dir/missing.json") } {
+                let heard: Vec<str> = []
+                let model = wire.Provider.models().filter(|m| m.provider == ACP_PROVIDER)[0].clone()
+                let req = wire.Request { model, system: "", messages: [agy_user("own tool")], tools: [agy_spec("read", .Read)], session_id: "s-$option" }
+                assert agy_converse(req, mut heard).stop == .Stop
+                assert contents("$dir/answer").contains("\"optionId\":\"$option\"")
+            }
+        }
+    }
 }
 
 test "acp provider lists stored models, falls back to base agent, and runs prompts" {
