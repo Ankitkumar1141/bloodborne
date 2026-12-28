@@ -44,3 +44,23 @@ test "hideThinkingBlock and treeFilterMode reach the screen" {
         assert !o.show_thinking && o.tree_filter == .UserOnly
     }
 }
+
+// #6
+test "all treeFilterMode values reach the screen and attached options" {
+    provide { std.sys.Stdio.Null, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, TestProvider } {
+        std.sys.Fs.make_dir_all("/w")?
+        let cases: [(str, front.TreeFilter); 5] = [
+            ("default", .Default), ("no-tools", .NoTools), ("user-only", .UserOnly),
+            ("labeled-only", .LabeledOnly), ("all", .All),
+        ]
+        for (word, want) in cases {
+            put("/a/settings.json", "{\"treeFilterMode\":\"$word\"}")?
+            let a = parse_args([])
+            let began = begin(a)?
+            let s = screen_options(a, test_place(), began.setup, began.settings, [])
+            let t = attached_options(a, test_place(), wire.Status { cwd: "/w" }, [])?
+            assert s.tree_filter == want
+            assert t.tree_filter == want
+        }
+    }
+}
