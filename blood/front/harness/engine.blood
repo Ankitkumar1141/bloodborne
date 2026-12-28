@@ -70,6 +70,16 @@ priv fn aborted(commands: std.sync.Channel<wire.Command>, events: std.sync.Chann
     }
 }
 
+// A call that waits for approval, as in Ask mode, until the user answers it.
+priv fn wait_for_answer(commands: std.sync.Channel<wire.Command>, events: std.sync.Channel<wire.Event>) {
+    let call = wire.ToolCall { id: "asked", name: "bash", args: "{\"command\":\"make install\"}" }
+    send(events, .CallWaits { request_id: "ask-1", call, always: "" })
+    while (try commands.recv()).ok() is .Some(command) {
+        if command is .AnswerCall { .. } { break }
+    }
+    send(events, .CallAnswered { request_id: "ask-1" })
+}
+
 priv fn run_prompt(commands: std.sync.Channel<wire.Command>, events: std.sync.Channel<wire.Event>, mut state: State, text: str) needs { std.sys.Clock } {
     state.busy = true
     send(events, .AgentStart)
@@ -81,6 +91,7 @@ priv fn run_prompt(commands: std.sync.Channel<wire.Command>, events: std.sync.Ch
         pause(200)
         assert text != "panic"
     }
+    if text == "ask" { wait_for_answer(commands, events) }
     send(events, .MessageStart(.Assistant(assistant([], .Stop))))
     send(events, .MessageDelta(.Thinking { index: 0, text: "Planning the answer." }))
     let steps: u64 = if text == "slow" { 200 } else { 6 }

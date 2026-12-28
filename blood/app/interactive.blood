@@ -41,6 +41,7 @@ priv fn display_options(a: Args, place: Place, settings: agent.Settings, prompts
         images: images_word(t),
         show_images: t.bool_or("showImages", true) ?? true,
         image_width: t.u64_or("imageWidthCells", 60) ?? 60,
+        notifications: t.bool_or("notifications", true) ?? true,
         prompts: prompts.clone(),
     }
 }

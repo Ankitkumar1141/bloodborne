@@ -17,6 +17,7 @@ priv const CHILD_DEADLINE_NS: u64 = 60_000_000_000
 priv struct Watch {
     term: vt.Terminal
     raw: str = ""
+    bells: u64 = 0
     /// Past this monotonic time no step waits any longer.
     deadline: u64
     failures: u64 = 0
@@ -96,6 +97,7 @@ priv fn scenarios(program: str, root: str) -> u64 needs { pty.PtySys, std.os.Lib
     failures += scenario(program, root, "transcript search", "tui", .Search)?
     failures += scenario(program, root, "regular mode", "guard", .Regular)?
     failures += scenario(program, root, "queue, shell and footer", "tui", .Queueing)?
+    failures += scenario(program, root, "calling the user back", "tui", .Notices)?
     failures += scenario(program, root, "Kitty pictures", "tui", .Kitty)?
     failures += scenario(program, root, "iTerm2 pictures", "tui", .Iterm)?
     failures += scenario(program, root, "the session list", "tui", .Resume)?
@@ -207,14 +209,15 @@ priv fn start(program: str, root: str, mode: str, which: Scenario) -> pty.Pty ne
         ("DISPLAY", ""), ("COLORFGBG", ""), ("DEMO_REGULAR", if which == .Regular { "1" } else { "" }),
         ("PI_IMAGE_PROTOCOL", if which == .Kitty { "kitty" } else if which == .Iterm { "iterm2" } else { "none" }),
     ]
-    // These scenarios check truecolor output even when the caller disables color.
-    let options = pty.SpawnOptions { cwd: "$root/work", env: .Overlay { set: env, unset: ["NO_COLOR"] }, size: pty.WinSize.new(30, 100) }
+    // These scenarios check truecolor output even when the caller disables color, and the bell, which
+    // some terminals the caller may be in have a better form for.
+    let options = pty.SpawnOptions { cwd: "$root/work", env: .Overlay { set: env, unset: ["NO_COLOR", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX", "STY", "ZELLIJ", "WT_SESSION"] }, size: pty.WinSize.new(30, 100) }
     let args: Vec<str> = [mode.clone()]
     pty.Pty.spawn(program, args, options)?
 }
 
 @derive(Copy, Eq)
-priv enum Scenario { Session, Trap, Terminate, Lists, Rebound, Desktop, Suspend, Search, Regular, Kitty, Iterm, Queueing, Resume }
+priv enum Scenario { Session, Trap, Terminate, Lists, Rebound, Desktop, Suspend, Search, Regular, Kitty, Iterm, Queueing, Notices, Resume }
 
 // The pseudo-terminal is closed however the steps end.
 priv fn scenario(program: str, root: str, label: str, mode: str, which: Scenario) -> u64 needs { pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -234,6 +237,7 @@ priv fn scenario(program: str, root: str, label: str, mode: str, which: Scenario
             .Regular => regular(mut child, mut watch)?,
             .Kitty => kitty_pictures(mut child, mut watch)?,
             .Queueing => queueing(mut child, mut watch)?,
+            .Notices => notices(mut child, mut watch)?,
             .Iterm => iterm_pictures(mut child, mut watch)?,
             .Resume => resume_screen(mut child, mut watch)?,
         }
@@ -254,6 +258,7 @@ priv fn pump(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.os.Li
     let events: Vec<vt.Event> = []
     watch.term.drain_events(mut events)
     for event in events {
+        if event is .Bell { watch.bells += 1 }
         if event is .Reply(bytes) {
             let _ = try child.write_all(bytes.view_of())
         }

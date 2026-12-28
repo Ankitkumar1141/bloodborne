@@ -280,6 +280,7 @@ priv fn talk(a: Args, place: Place, move run: Begun, all: Vec<wire.Model>, mcp_s
     let handed = agent.hand_over_session(move setup, move session)
     defer std.sync.Channel.release(move handed)
     let code: u8 = 0
+    let talked: Option<wire.Status> = .None
     scope {
         let engine = fork { agent.serve_handed(commands, desk, handed) }
         code = if single {
@@ -288,10 +289,14 @@ priv fn talk(a: Args, place: Place, move run: Begun, all: Vec<wire.Model>, mcp_s
         } else if a.mode == .Rpc {
             front.run_rpc(commands, events)
         } else {
-            front.run_interactive(commands, events, screen)
+            let ended = front.run_interactive(commands, events, screen)
+            talked = .Some(ended.status.clone())
+            ended.code
         }
         std.tasks.Task.join_ok(move engine)
     }
+    // The engine has written the session's file by now.
+    if code == 0 && talked is .Some(status) { say(resume_hint(a, place, settings, status, ink_for(1))) }
     code
 }
 

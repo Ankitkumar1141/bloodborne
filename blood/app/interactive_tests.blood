@@ -17,7 +17,7 @@ test "a scope picks the model of a new session, and the saved model wins inside 
 
 test "display settings and options reach the screen" {
     provide { std.sys.Stdio.Null, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, TestProvider } {
-        put("/a/settings.json", "{\"theme\":\"sea\",\"tuiMode\":\"regular\",\"quietStartup\":true,\"doubleEscapeAction\":\"fork\",\"terminal\":{\"images\":false,\"imageWidthCells\":20}}")?
+        put("/a/settings.json", "{\"theme\":\"sea\",\"tuiMode\":\"regular\",\"quietStartup\":true,\"doubleEscapeAction\":\"fork\",\"terminal\":{\"images\":false,\"imageWidthCells\":20,\"notifications\":false}}")?
         put("/a/themes/sea.json", "{}")?
         put("/w/mine.json", "{}")?
         let plain = parse_args(["--theme", "mine.json"])
@@ -25,7 +25,7 @@ test "display settings and options reach the screen" {
         let o = screen_options(plain, test_place(), began.setup, began.settings, [])
         assert o.theme == "sea" && o.regular && !o.show_header && o.details.is_empty() && o.images == "false" && o.image_width == 20
         assert o.double_escape == "fork" && o.theme_files.lookup("sea") == .Some("/a/themes/sea.json") && o.theme_files.lookup("mine") == .Some("/w/mine.json")
-        assert o.show_thinking && o.tree_filter == .Default
+        assert o.show_thinking && o.tree_filter == .Default && !o.notifications
         let loud = parse_args(["--verbose", "--no-themes", "--use-theme", "dark", "--tui-mode", "fullscreen", "--models", "one"])
         let louder = begin(loud)?
         let l = screen_options(loud, test_place(), louder.setup, louder.settings, [])
@@ -41,7 +41,7 @@ test "hideThinkingBlock and treeFilterMode reach the screen" {
         let a = parse_args([])
         let began = begin(a)?
         let o = screen_options(a, test_place(), began.setup, began.settings, [])
-        assert !o.show_thinking && o.tree_filter == .UserOnly
+        assert !o.show_thinking && o.tree_filter == .UserOnly && o.notifications
     }
 }
 

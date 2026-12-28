@@ -249,3 +249,25 @@ priv fn queueing(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.o
     settle_for(mut child, mut watch, 700)
     leave(mut child, mut watch)?
 }
+
+priv const FOCUS_IN: str = "\x1b[I"
+priv const FOCUS_OUT: str = "\x1b[O"
+
+priv fn notices(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    expect(mut child, mut watch, "draws", "A coding agent")
+    keys(mut child, mut watch, "ask\r")?
+    expect(mut child, mut watch, "says that a call waits", "Waiting for your answer")
+    settle_for(mut child, mut watch, 300)
+    check(mut watch, "without a bell for a user who is looking", watch.bells == 0)
+    keys(mut child, mut watch, "\x1b")?
+    expect(mut child, mut watch, "goes on after the answer", "Finished blink end.")
+    keys(mut child, mut watch, FOCUS_OUT)?
+    keys(mut child, mut watch, "ask\r")?
+    settle_for(mut child, mut watch, 500)
+    check(mut watch, "rings once for a user who looks elsewhere", watch.bells == 1 && row_count(watch, "Waiting for your answer") == 1)
+    keys(mut child, mut watch, FOCUS_IN)?
+    keys(mut child, mut watch, "\x1b")?
+    settle_for(mut child, mut watch, 1500)
+    check(mut watch, "and not for the end of a short run", watch.bells == 1 && row_count(watch, "Waiting for your answer") == 0)
+    leave(mut child, mut watch)?
+}

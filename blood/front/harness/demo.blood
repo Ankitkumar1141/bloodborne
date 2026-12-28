@@ -50,7 +50,7 @@ priv fn launch(mode: Mode) -> u8 needs { terminal.HostSys, terminal.TermWakeCtlS
             let home: str = std.sys.Env.var("HOME") ?? ""
             let theme: str = std.sys.Env.var("DEMO_THEME") ?? ""
             let regular = (std.sys.Env.var("DEMO_REGULAR") ?? "") == "1"
-            code = front.run_interactive(commands, events, front.InteractiveOptions { cwd, home, theme_files: front.themes_in(agent_dir), agent_dir, theme, regular })
+            code = front.run_interactive(commands, events, front.InteractiveOptions { cwd, home, theme_files: front.themes_in(agent_dir), agent_dir, theme, regular }).code
         }
         let _ = core.join()
     }

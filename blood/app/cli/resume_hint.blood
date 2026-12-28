@@ -1,0 +1,28 @@
+// What stands in the shell after the interactive mode: the session that was open and how to go on with it.
+namespace app
+
+/// The lines to print, or nothing for a session that was not saved. `settings` is what this run started with.
+pub fn resume_hint(a: Args, place: Place, settings: agent.Settings, status: wire.Status, ink: Ink) -> str needs { std.sys.Fs } {
+    let .Some(path) = status.session_path else { return "" }
+    // A session has no file until it has a conversation.
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    // An id is looked up in this folder's own sessions. The file opens from anywhere.
+    let usual = agent.session_dir(place.agent_dir, place.cwd)
+    let by_id = (session_folder(a, place, settings) ?? "") == usual && (std.path.parent(path) ?? "") == usual
+    // Settings and logins come from the agent directory, so the next run needs the same one.
+    let option: str = if a.agent_dir is .Some(_) { " --agent-dir ${shell_word(place.agent_dir)}" } else { "" }
+    let command = "bloodborne$option --session ${if by_id { status.session_id.clone() } else { shell_word(path) }}"
+    let name = front.safe_one(status.session_name.clone() ?? "").trim().clone()
+    let named: str = if name.is_empty() { "" } else { "${ink.dim("Session:")} ${ink.bold(name)}\n" }
+    "$named${ink.dim("Resume:")}  $command\n"
+}
+
+// `text` as one word of a shell command.
+priv fn shell_word(text: str) -> str {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '-' || b == '_'
+        if !plain { return "'${front.safe_one(text).replace("'", "'\\''")}'" }
+    }
+    text.clone()
+}

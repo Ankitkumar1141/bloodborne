@@ -1,0 +1,37 @@
+// The lines printed after the interactive mode, for saved and unsaved sessions.
+namespace app
+
+priv fn hint(words: Vec<str>, status: wire.Status) -> str needs { std.sys.Fs } {
+    resume_hint(parse_args(words), test_place(), agent.settings_from("{}", "{}"), status, Ink { on: false })
+}
+
+test "a saved session is named with the command that resumes it" {
+    provide { std.sys.MemFs } {
+        let path = "${agent.session_dir("/a", "/w")}/s.jsonl"
+        let status = wire.Status { cwd: "/w", session_id: "0198-ab", session_path: .Some(path.clone()), session_name: .Some("parser \x1b[2Jwork") }
+        // Nothing was said, so there is no file.
+        assert hint([], status) == ""
+        put(path, "{}")?
+        let named = hint([], status)
+        assert named.starts_with("Session: parser ") && !named.contains("\x1b")
+        assert named.ends_with("\nResume:  bloodborne --session 0198-ab\n")
+        status.session_name = .None
+        assert hint([], status) == "Resume:  bloodborne --session 0198-ab\n"
+        assert hint(["--agent-dir", "/a"], status) == "Resume:  bloodborne --agent-dir /a --session 0198-ab\n"
+        status.session_path = .None
+        assert hint(["--no-session"], status) == ""
+    }
+}
+
+test "a session kept elsewhere is resumed by its file" {
+    provide { std.sys.MemFs } {
+        put("/my logs/it's.jsonl", "{}")?
+        let status = wire.Status { cwd: "/w", session_id: "0198-ab", session_path: .Some("/my logs/it's.jsonl") }
+        assert hint(["--session-dir", "/my logs"], status) == "Resume:  bloodborne --session '/my logs/it'\\''s.jsonl'\n"
+        // Another project's session, opened with /resume.
+        let other = "${agent.session_dir("/a", "/other")}/s.jsonl"
+        put(other, "{}")?
+        status.session_path = .Some(other.clone())
+        assert hint([], status) == "Resume:  bloodborne --session $other\n"
+    }
+}

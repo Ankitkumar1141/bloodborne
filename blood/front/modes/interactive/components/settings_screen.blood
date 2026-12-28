@@ -22,6 +22,7 @@ priv fn setting_defs() -> Vec<SettingDef> {
         SettingDef { key: "tuiMode", label: "TUI mode", choices: ["\"fullscreen\"", "\"regular\""], default_json: "\"fullscreen\"" },
         SettingDef { key: "defaultProjectTrust", label: "Default project trust", choices: ["\"ask\"", "\"always\"", "\"never\""], default_json: "\"ask\"" },
         SettingDef { key: "treeFilterMode", label: "Tree filter mode", choices: ["\"default\"", "\"no-tools\"", "\"user-only\"", "\"labeled-only\"", "\"all\""], default_json: "\"default\"" },
+        SettingDef { key: "terminal.notifications", label: "Notifications", choices: ["true", "false"], default_json: "true" },
         SettingDef { key: "terminal.showImages", label: "Show inline images", choices: ["true", "false"], default_json: "true" },
         SettingDef { key: "images.autoResize", label: "Auto-resize images", choices: ["true", "false"], default_json: "true" },
     ]

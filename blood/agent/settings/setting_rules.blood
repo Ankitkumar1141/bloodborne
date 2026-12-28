@@ -32,7 +32,7 @@ pub fn rule_for(key: str) -> Option<Rule> {
         "shellCommandPrefix" | "trackingId" | "deviceId" | "sessionDir" | "httpProxy" | "markdown.codeBlockIndent" => .Some(.Text),
         "shellApiKeys" | "radiusIntroShown" | "hideThinkingBlock" | "collapseChangelog" | "enableAnalytics" | "enableSkillCommands" => .Some(.Switch),
         "showHardwareCursor" | "fullscreenCopyOnSelect" | "compaction.enabled" | "branchSummary.skipPrompt" | "retry.enabled" => .Some(.Switch),
-        "terminal.showImages" | "terminal.clearOnShrink" | "terminal.showTerminalProgress" => .Some(.Switch),
+        "terminal.showImages" | "terminal.clearOnShrink" | "terminal.showTerminalProgress" | "terminal.notifications" => .Some(.Switch),
         "images.autoResize" | "images.blockImages" | "warnings.anthropicExtraUsage" => .Some(.Switch),
         "notices.cacheMisses" | "notices.cacheWarming" | "notices.compactionCosts" | "notices.reasoningDrops" => .Some(.Switch),
         "terminal.hyperlinks" | "terminal.trueColor" => .Some(.SwitchOr { words: "auto", on: true }),

@@ -78,7 +78,7 @@ priv fn attached_front(a: Args, place: Place, single: bool, prompts: Vec<front.P
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } fails { Refused } {
     if a.mode == .Rpc { return front.run_rpc(commands, events) }
-    if !single { return front.run_interactive(commands, events, attached_options(a, place, status, prompts)?) }
+    if !single { return front.run_interactive(commands, events, attached_options(a, place, status, prompts)?).code }
     if status.model is .None { fail Refused { reason: "The server has no model to answer with" } }
     // The end of a run that is under way would pass for the end of this one.
     if status.busy { fail Refused { reason: "The agent is working on something else. Try again when it is done." } }

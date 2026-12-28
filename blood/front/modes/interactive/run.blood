@@ -31,10 +31,20 @@ pub struct InteractiveOptions {
     pub images: str = ""
     pub show_images: bool = true
     pub image_width: u64 = 60
+    /// The `terminal.notifications` setting: whether to call the user back to the terminal.
+    pub notifications: bool = true
     /// Prompts given on the command line, sent at start.
     pub prompts: Vec<Prompt> = []
     /// Only pick a session: show the list at start and leave when it closes.
     pub pick_session: bool = false
+}
+
+/// How the interactive mode ended.
+pub struct Ended {
+    /// The exit code.
+    pub code: u8
+    /// The last state of the session that was open.
+    pub status: wire.Status
 }
 
 priv enum Msg { Nothing }
@@ -74,6 +84,10 @@ priv struct Session {
     picking: bool = false
     /// The last window title sent over OSC 0.
     last_title: str = ""
+    notifications: bool
+    attention: Attention = Attention {}
+    /// What to notify the user of next.
+    notice: Option<str> = .None
     /// The last OSC 9;4 state and DECSCUSR shape sent, so only changes are written.
     progress: u8 = 255
     cursor_shape: u8 = 255
@@ -101,11 +115,11 @@ priv fn session_for(move ui: Ui, move theme: Theme, options: InteractiveOptions,
         depth: .Mono,
         pictures: Pictures {},
         transcript: Transcript {}, room: Room {}, cols: 0, rows: 0, dirty: true, copies: [], closed: false, leave: .None,
+        notifications: options.notifications,
     }
 }
 
-/// Runs until the user quits or the core closes, and returns the exit code. The terminal is
-/// restored on every way out.
+/// Runs until the user quits or the core closes. The terminal is restored on every way out.
 ///
 /// A package `main` cannot get these services from its `needs` row; it has to `provide` them
 /// (and declare `ffi: Ffi {}` for `std.os.Libc`).
@@ -113,11 +127,11 @@ pub fn run_interactive(
     commands: std.sync.Channel<wire.Command>,
     events: std.sync.Channel<wire.Event>,
     move options: InteractiveOptions,
-) -> u8 needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks } {
+) -> Ended needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         std.sys.Stdio.eprintln("Interactive mode needs a terminal. Use --print or --mode json.")
         let _ = commands.send(.Quit)
-        return 1
+        return Ended { code: 1, status: wire.Status { cwd: options.cwd.clone() } }
     }
     let background: str = std.sys.Env.var("COLORFGBG") ?? ""
     let light = light_from_colorfgbg(background)
@@ -155,7 +169,7 @@ pub fn run_interactive(
     }
     terminal.WakeChannel.close(move wake)
     std.sync.Channel.release(move inbox)
-    code
+    Ended { code, status: session.ui.view.status.clone() }
 }
 
 // Moves core events to a channel and wakes the terminal wait for each.
@@ -248,8 +262,8 @@ priv fn use_theme(mut session: Session, theme: Theme) {
     session.transcript.redraw()
 }
 
-/// The terminal window title: session name or project folder, prefixed while working or waiting for an answer.
-pub fn window_title(ui: Ui) -> str {
+// What the session is called outside the screen: its name or its folder, and the program.
+priv fn session_label(ui: Ui) -> str {
     let label: str = if ui.view.status.session_name is .Some(name) && !name.trim().is_empty() {
         safe_one(name.trim())
     } else {
@@ -259,8 +273,13 @@ pub fn window_title(ui: Ui) -> str {
         let folder = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
         if folder.is_empty() || folder == "/" { "bloodborne" } else { folder }
     }
+    if label == "bloodborne" { label } else { "$label - bloodborne" }
+}
+
+/// The terminal window title: the session's label, prefixed while working or waiting for an answer.
+pub fn window_title(ui: Ui) -> str {
     let prefix: str = if ui.asking is .Some(_) { "Waiting for you: " } else if ui.view.busy() { "Working: " } else { "" }
-    if label == "bloodborne" { "${prefix}bloodborne" } else { "${prefix}$label - bloodborne" }
+    "$prefix${session_label(ui)}"
 }
 
 // The terminal said what its background is: a theme that follows it changes with it.
@@ -278,6 +297,8 @@ priv fn take_events(mut session: Session, commands: std.sync.Channel<wire.Comman
         let .Ok(event) = found else { return }
         if event is .Closed { session.closed = true }
         session.ui.now_unix_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        if session.attention.heard(event, std.sys.Clock.now() / 1_000_000) is .Some(text) { session.notice = .Some(text.clone()) }
+        if notifications_switched(session.ui.view, event) is .Some(on) { session.notifications = on }
         // A run may have switched branches.
         if event is .Settled { .. } { session.ui.branch = git_branch(session.ui.view.status.cwd) }
         let effects = session.ui.event(move event)
@@ -296,6 +317,12 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
         let _ = terminal.Host.close(move host)
         return .End(1)
     }
+    // The user has just started this or come back to it. The host turns focus reports on, but a
+    // terminal sends none until the focus changes, so ask whether it knows them. A multiplexer
+    // says yes also when it is set to keep the reports to itself.
+    session.attention.focus = .None
+    session.attention.input_ms = std.sys.Clock.now() / 1_000_000
+    if rt.caps.mux is .None { let _ = host.write(std.bytes.of_str(ASK_FOCUS_REPORTS)) }
     let scratch: [u8; 4096] = [0; 4096]
     let inputs: Vec<terminal.Event> = []
     let failed = false
@@ -326,6 +353,10 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
             if !host.write(std.bytes.of_str(terminal.clip_seq(text))) { failed = true }
         }
         session.copies = []
+        if session.notice is .Some(text) {
+            if session.notifications && !host.write(notice_bytes(rt.caps, session_label(session.ui), text).view_of()) { failed = true }
+            session.notice = .None
+        }
         let now = host.now()
         let motion = needs_motion(session.ui, std.sys.Clock.now() / 1_000_000)
         // The editor says for a moment that another ctrl+c quits, and has to stop saying it.
@@ -369,13 +400,27 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
     leave ?? .End(0)
 }
 
+// DEC mode 1004 reports the focus. This asks for its state.
+priv const FOCUS_REPORTS: u32 = 1004
+priv const ASK_FOCUS_REPORTS: str = "\x1b[?1004$$p"
+
 priv fn take_input(mut session: Session, commands: std.sync.Channel<wire.Command>, received: [u8], input: terminal.Event) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    if input is .Paste { .. } || input is .Key { .. } || input is .Mouse { .. } { session.attention.input_ms = std.sys.Clock.now() / 1_000_000 }
     let effects: Vec<Effect> = []
     match input {
         .Paste { span } => effects = session.ui.paste(str.from_utf8_lossy(received[span.off..span.off + span.len])),
         .Key { .. } | .Mouse { .. } => effects = session.ui.key(input, session.room, std.sys.Clock.now() / 1_000_000),
         .Resize { .. } => {},
         .Background { light, rgb: _ } => follow_background(mut session, light),
+        .Focus { gained } => {
+            session.attention.focus = .Some(gained)
+            return
+        }
+        .Mode { mode, value } => {
+            // The reports are on, and none has come yet: the focus is still here.
+            if mode == FOCUS_REPORTS && value == 1 && session.attention.focus is .None { session.attention.focus = .Some(true) }
+            return
+        }
         _ => return,
     }
     session.dirty = true

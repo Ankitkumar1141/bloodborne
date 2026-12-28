@@ -1,0 +1,65 @@
+// When the user is called back to the terminal, and with which bytes.
+namespace front
+
+priv fn call_waits() -> wire.Event {
+    .CallWaits { request_id: "ask-1", call: wire.ToolCall { id: "c", name: "bash", args: "{}" }, always: "" }
+}
+
+test "long work that ends is told to a user who looks elsewhere" {
+    let a = Attention { focus: .Some(false) }
+    assert a.heard(.AgentStart, 1_000) is .None
+    // The work began with the run, not with its last tool.
+    assert a.heard(.ToolStart(wire.ToolCall { id: "c", name: "bash", args: "{}" }), 60_000) is .None
+    assert a.heard(.MessageEnd(.Assistant(reply("done", .Stop, .None))), 65_000) is .None
+    assert a.heard(.Settled { aborted: false }, 66_000) == .Some("Finished after 1m 05s")
+    // The next run is timed from its own start.
+    assert a.heard(.AgentStart, 100_000) is .None
+    assert a.heard(.Settled { aborted: false }, 105_000) is .None
+}
+
+test "a failure says so, and a run the user stopped says nothing" {
+    let a = Attention { focus: .Some(false) }
+    let _ = a.heard(.AgentStart, 0)
+    let _ = a.heard(.MessageEnd(.Assistant(reply("", .Error, .Some("overloaded")))), 11_000)
+    assert a.heard(.Settled { aborted: false }, 12_000) == .Some("Failed after 12s")
+    let _ = a.heard(.AgentStart, 20_000)
+    assert a.heard(.Settled { aborted: true }, 60_000) is .None
+}
+
+test "a waiting call is told at once, unless the user is looking" {
+    let a = Attention { focus: .Some(false), input_ms: 5_000 }
+    assert a.heard(call_waits(), 5_100) == .Some("Waiting for your answer")
+    a.focus = .Some(true)
+    assert a.heard(call_waits(), 90_000) is .None
+    // A terminal that does not report its focus: the last input decides.
+    a.focus = .None
+    assert a.heard(call_waits(), 6_000) is .None
+    assert a.heard(call_waits(), 90_000) == .Some("Waiting for your answer")
+}
+
+test "a change in /settings switches notifications at once" {
+    let ui = Ui.new("/w/p", "/h", default_keybindings())
+    let off: wire.Event = .Settings { json: "{\"terminal\":{\"notifications\":false}}" }
+    let on: wire.Event = .Settings { json: "{}" }
+    // What the screen loads when it opens is not a change.
+    assert notifications_switched(ui.view, off) is .None
+    let _ = ui.event(on.clone())
+    assert notifications_switched(ui.view, on) is .None
+    assert notifications_switched(ui.view, off) == .Some(false)
+    let _ = ui.event(off.clone())
+    assert notifications_switched(ui.view, on) == .Some(true)
+}
+
+priv fn notice_of(notify: terminal.NotifyProto, mux: terminal.Mux, title: str) -> str {
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Block, glyph_override: false, notify, mux }
+    str.from_utf8_lossy(notice_bytes(caps, title, "Finished").view_of()).clone()
+}
+
+test "a notification takes the terminal's own form, or the bell" {
+    assert notice_of(.None, .None, "p") == "\x07"
+    let own = notice_of(.Osc777, .None, "p\x1b]0;x\x07")
+    assert own.starts_with("\x1b]777;notify;p") && own.contains(";Finished") && !own.contains("\x1b]0;") && !own.contains("\x07")
+    // tmux may be set to drop what it should pass on.
+    let tmux = notice_of(.Osc777, .Tmux, "p")
+    assert tmux.starts_with("\x1bPtmux;") && tmux.ends_with("\x07")
+}

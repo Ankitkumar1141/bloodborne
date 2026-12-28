@@ -1,0 +1,62 @@
+// When to call the user back to the terminal: a call waits for an answer, or long work has ended.
+namespace front
+
+// Work that ends sooner is not worth a notification.
+priv const LONG_WORK_MS: u64 = 10_000
+// Without word from the terminal about its focus, a user who did something this recently is there.
+priv const PRESENT_MS: u64 = 10_000
+
+/// What is known about the work under way and about whether the user is looking.
+@derive(Copy)
+pub struct Attention {
+    /// Whether the terminal has the focus, once it has said so.
+    pub focus: Option<bool> = .None
+    /// When the user last pressed a key, pasted or moved the mouse.
+    pub input_ms: u64 = 0
+    priv since: Option<u64> = .None
+    priv failed: bool = false
+}
+
+/// Follows one core event. Returns what to tell the user, if they are not looking.
+pub fn Attention.heard(mut a: Attention, event: wire.Event, now_ms: u64) -> Option<str> {
+    let said: Option<str> = .None
+    match event {
+        .AgentStart | .ToolStart(_) | .CompactionStart { .. } => {
+            if a.since is .None {
+                a.since = .Some(now_ms)
+                a.failed = false
+            }
+        }
+        .MessageEnd(.Assistant(message)) => a.failed = message.stop == .Error,
+        .CallWaits { .. } => said = .Some("Waiting for your answer"),
+        .Settled { aborted } => {
+            if !aborted && a.since is .Some(start) && now_ms.saturating_sub(start) >= LONG_WORK_MS {
+                let verb: str = if a.failed { "Failed" } else { "Finished" }
+                said = .Some("$verb after ${elapsed(now_ms - start)}")
+            }
+            a.since = .None
+        }
+        _ => {},
+    }
+    let looking = a.focus ?? (now_ms.saturating_sub(a.input_ms) < PRESENT_MS)
+    if looking { .None } else { said }
+}
+
+/// The value `/settings` has just given `terminal.notifications`, or nothing if `event` does not change it.
+/// The first settings to arrive change nothing: on a server's session they are the server's own.
+pub fn notifications_switched(view: View, event: wire.Event) -> Option<bool> {
+    let .Settings { json } = event else { return .None }
+    if view.settings_count == 0 { return .None }
+    let before = setting_value_json(view.settings_json, "terminal.notifications", "true")
+    let now = setting_value_json(json, "terminal.notifications", "true")
+    if now == before { .None } else { .Some(now == "true") }
+}
+
+/// The bytes that notify through a terminal with these capabilities. A terminal without
+/// notifications gets the bell. So does a multiplexer, which may drop what it should pass on.
+pub fn notice_bytes(caps: terminal.Caps, title: str, body: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(128)
+    let sent = terminal.write_notification(mut out, caps.notify, caps.mux, title, body, 1)
+    if !sent || !(caps.mux is .None) { out.push_str("\x07") }
+    out
+}
