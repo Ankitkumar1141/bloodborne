@@ -25,6 +25,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 
 ### Fixed
 
+- Do not crash when a `bash` command has an accented or other non-ASCII character outside single quotes, as in `cat café.txt`. Versions 0.3.0 to 0.5.0 do.
 - Keep your draft when `Ctrl+C` clears the editor: `Up` brings it back.
 - Fit wide tables to the screen by wrapping inside their cells. On narrow screens, show each row as a list.
 - Show working shortcuts in `/hotkeys` and honor custom keys in `/tree` and `/scoped-models`.

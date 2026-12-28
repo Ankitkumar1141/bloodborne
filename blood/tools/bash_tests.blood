@@ -349,7 +349,23 @@ test "a TZ entry keeps blood-bank ls and stat in the shell" {
         let shelled = runoff(setup, "ls -l a.txt")?
         assert str_arg(details_of(shelled), "routedThrough") == ""
         assert said(shelled).ends_with("a.txt\n")
+        // bls and bfd do not read the variables that change what ls prints.
+        let plain = native_bin_setup(dir, "bfd", "printf 'bfd\\n'")?
+        assert said(runoff(plain, "ls")?) == "bfd\n"
+        for name in LS_VARIABLES {
+            let value = if name == "TIME_STYLE=" { "full-iso" } else if name == "QUOTING_STYLE=" { "c" } else { "1" }
+            setup.shell_env = ["$name$value"]
+            let styled = runoff(setup, "ls -l a.txt")?
+            assert str_arg(details_of(styled), "routedThrough") == ""
+            assert said(styled).contains("a.txt")
+            plain.shell_env = ["$name$value"]
+            let listed = runoff(plain, "ls")?
+            assert str_arg(details_of(listed), "routedThrough") == ""
+            assert said(listed).contains("a.txt")
+        }
         let stat = bank_bin_setup(dir, "bstat", "printf 'bank\\n'")?
+        let counted = runoff(stat, "stat -c %s a.txt")?
+        assert str_arg(details_of(counted), "routedThrough") == "bstat"
         stat.shell_env = ["TZ=UTC"]
         let statted = runoff(stat, "stat -c %s a.txt")?
         assert str_arg(details_of(statted), "routedThrough") == ""

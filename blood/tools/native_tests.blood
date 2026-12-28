@@ -158,6 +158,30 @@ test "blood-bank shell-owned commands stay with the shell" {
     assert route_of("diff a b") == "shell"
 }
 
+test "words keep characters that are not ASCII whole" {
+    assert route_of("cat caf\u{E9}.txt") == "bbat: caf\u{E9}.txt"
+    assert route_of("cat \"\u{65E5}\u{672C} \u{1F600}.txt\"") == "bbat: \u{65E5}\u{672C} \u{1F600}.txt"
+    assert route_of("cat 'caf\u{E9}.txt'") == "bbat: caf\u{E9}.txt"
+    assert route_of("cat \\\u{E9}\\ a.txt") == "bbat: \u{E9} a.txt"
+    assert route_of("cat \"\\\u{E9}\"") == "bbat: \\\u{E9}"
+    assert route_of("cat \"a\\\"\u{E9}\\\\\"") == "bbat: a\"\u{E9}\\"
+    assert route_of("cat -\u{E9} a") == "shell"
+    assert route_of("grep -rn \"\u{E9}t\u{E9}\" src") == "bgrep: --no-ignore --hidden -n \u{E9}t\u{E9} src"
+    // Commands of other programs are split too.
+    assert route_of("git commit -m \"caf\u{E9}\"") == "shell"
+    assert route_of("echo \u{E9}") == "shell"
+    assert route_of("echo \"\u{E9}") == "shell"
+    assert route_of("echo \u{E9} | wc -c") == "shell"
+}
+
+test "a backslash before a newline and tail's old +N stay with the shell" {
+    assert route_of("dirname \\\na/b") == "shell"
+    assert route_of("basename a\\\nb") == "shell"
+    assert route_of("basename \"a\\\nb\"") == "shell"
+    assert route_of("tail +2 a.txt") == "shell"
+    assert route_of("tail -n +2 a.txt") == "btail: -n +2 a.txt"
+}
+
 test "du, jq and awk are routed only as far as their flags carry over" {
     assert route_of("du -sh src") == "bdu: -s -h src"
     assert route_of("du -s .") == "bdu: -s ."

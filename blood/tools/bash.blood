@@ -11,6 +11,10 @@ priv const UPDATE_EVERY_NS: u64 = 100000000
 /// After the shell exits, how long silent background processes holding its output are waited for.
 priv const EXIT_GRACE_NS: u64 = 100000000
 priv const POLL_NS: u64 = 20000000
+/// Variables that change what ls prints, which bls and bfd do not read.
+priv const LS_VARIABLES: [str; 6] = [
+    "TIME_STYLE=", "QUOTING_STYLE=", "LS_BLOCK_SIZE=", "BLOCK_SIZE=", "BLOCKSIZE=", "POSIXLY_CORRECT=",
+]
 
 // Why the run stopped, and how the shell ended if it did.
 priv struct Ending {
@@ -65,6 +69,13 @@ priv fn native_route(setup: Setup, command: str, timeout: Option<f64>, on: str -
     if route.tool == "bls" || route.tool == "bstat" {
         for entry in setup.shell_env {
             if entry.starts_with("TZ=") { return .None }
+        }
+    }
+    if route.tool == "bls" || route.from_ls {
+        for entry in setup.shell_env {
+            for name in LS_VARIABLES {
+                if entry.starts_with(name) { return .None }
+            }
         }
     }
     // Operands a route needs to be directories are checked here, where the file system is.
