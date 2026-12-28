@@ -147,7 +147,7 @@ priv fn header(tool: ToolView, args: std.json.Value, style: CardStyle) -> Line {
     // A long header goes on beside the status glyph, not under it.
     let head = Line { cont: [Span { text: GLYPH_ROOM }] }
     match tool.state {
-        .Pending | .Running => head.add("◇ ", .Accent),
+        .Pending | .Running => head.add_live("◇ ", .Accent),
         .Done => head.add("◆ ", .Dim),
         .Failed => head.add("✕ ", .Error),
     }

@@ -33,8 +33,8 @@ priv fn split_at(spans: Vec<Span>, column: u64) -> (Vec<Span>, Vec<Span>) {
                 used += size
                 i = next
             }
-            if !head.is_empty() { left.push(Span { text: head, color: span.color, attr: span.attr, mark: span.mark }) }
-            if !tail.is_empty() { right.push(Span { text: tail, color: span.color, attr: span.attr, mark: span.mark }) }
+            if !head.is_empty() { left.push(Span { text: head, color: span.color, attr: span.attr, mark: span.mark, live: span.live }) }
+            if !tail.is_empty() { right.push(Span { text: tail, color: span.color, attr: span.attr, mark: span.mark, live: span.live }) }
         }
         at += width
     }
@@ -49,6 +49,20 @@ pub fn Line.mark(mut l: Line, from: u64, to: u64, mark: Mark) {
     let spans = before.clone()
     for span in middle {
         spans.push(Span { text: span.text.clone(), color: span.color, attr: span.attr, mark })
+    }
+    for span in after { spans.push(span.clone()) }
+    l.spans = spans
+}
+
+/// Draws the columns `from..to` of a row in `color`. Only for text of narrow characters: a wide one
+/// at either end would become spaces.
+pub fn Line.tint(mut l: Line, from: u64, to: u64, color: Tok) {
+    if to <= from { return }
+    let (before, rest) = split_at(l.spans, from)
+    let (middle, after) = split_at(rest, to - from)
+    let spans = before.clone()
+    for span in middle {
+        spans.push(Span { text: span.text.clone(), color, attr: span.attr, mark: span.mark })
     }
     for span in after { spans.push(span.clone()) }
     l.spans = spans

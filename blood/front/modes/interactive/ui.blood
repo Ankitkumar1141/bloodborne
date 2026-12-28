@@ -88,6 +88,8 @@ pub struct Ui {
     pub quit: bool = false
     /// Files under the working directory while an `@` completion is in use.
     priv files: Option<Vec<str>> = .None
+    /// When the welcome of this session was first drawn.
+    pub welcome_since: Option<u64> = .None
     /// When the work under way was first drawn.
     pub busy_since: Option<u64> = .None
     /// The calls that were running in the last frame, and when each was first drawn.
@@ -136,6 +138,7 @@ pub fn Ui.event(mut ui: Ui, move event: wire.Event) -> Vec<Effect> {
         .Reset { messages: _ } => {
             ui.queued = []
             ui.scroll = 0
+            ui.welcome_since = .None
         }
         .Closed => ui.quit = true,
         _ => {},

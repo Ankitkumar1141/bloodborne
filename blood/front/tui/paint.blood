@@ -13,11 +13,54 @@ priv fn style_of(theme: Theme, color: Tok, row_bg: Tok, attr: u64) -> terminal.S
     terminal.Style { fg: theme.color(color), bg, attr: terminal.Attr { bits } }
 }
 
+// How long a live span takes to reach its other color and come back.
+priv const BREATH_MS: u64 = 1600
+
+// The color a live span breathes toward.
+priv fn live_alt(color: Tok) -> Tok {
+    if color == .Accent { .MdHeading }
+    else if color == .Warning { .Accent }
+    else if color == .Text { .MdHeading }
+    else { color }
+}
+
+// How far a live span is on its way to the other color at this time, up to 255.
+priv fn breath(now_ms: u64) -> u64 {
+    let half = BREATH_MS / 2
+    let at = now_ms % BREATH_MS
+    let rising = if at < half { at } else { BREATH_MS - at }
+    rising * 255 / half
+}
+
+priv fn rgb_parts(color: terminal.Color) -> Option<(u64, u64, u64)> {
+    match color {
+        .Rgb { r, g, b } => .Some((r.to_u64(), g.to_u64(), b.to_u64())),
+        _ => .None,
+    }
+}
+
+priv fn between(from: u64, to: u64, part: u64) -> u8 { ((from * (255 - part) + to * part) / 255).to_u8() }
+
+// `part` of 255 of the way between two colors. A color of the terminal's own palette has no known
+// channels to mix, so it changes over halfway.
+priv fn breathe(from: terminal.Color, to: terminal.Color, part: u64) -> terminal.Color {
+    let nearest = if part < 128 { from.clone() } else { to.clone() }
+    let .Some(a) = rgb_parts(from) else { return nearest }
+    let .Some(b) = rgb_parts(to) else { return nearest }
+    .Rgb { r: between(a.0, b.0, part), g: between(a.1, b.1, part), b: between(a.2, b.2, part) }
+}
+
 /// Draws the frame and places the cursor. The page background of the theme is painted only here:
 /// the regular mode writes into the terminal's own scrollback, which keeps its own. `soft` draws the
-/// edges of surfaces as half rows, which needs a terminal that shows the theme's colors.
-pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool) {
-    let width = grid.clip.w.to_u64()
+/// edges of surfaces as half rows, which needs a terminal that shows the theme's colors. The content
+/// is centered by `frame.margin` on a wide screen, with the page showing on both sides.
+pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, now_ms: u64) {
+    let full = grid.clip.w.to_u64()
+    let margin = std.num.min<u64>(frame.margin, full)
+    let inner = if frame.content > 0 { std.num.min<u64>(frame.content, full.saturating_sub(margin)) } else { full.saturating_sub(margin) }
+    let right = margin + inner
+    let page = style_of(theme, .Plain, .Plain, 0)
+    let part = breath(now_ms)
     for row in 0..frame.rows.len() {
         let bg = frame.rows[row].bg
         let half: str = match frame.rows[row].edge {
@@ -31,33 +74,39 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool) {
                 "▀"
             }
         }
+        if margin > 0 {
+            let _ = terminal.put_str_clipped(mut grid, 0, row, margin, " ".repeat(margin), page)
+        }
         if soft && !half.is_empty() && theme.color(bg) != .Default {
-            let _ = terminal.put_str_clipped(mut grid, 0, row, width, half.repeat(width), style_of(theme, bg, .Plain, 0))
+            let _ = terminal.put_str_clipped(mut grid, margin, row, inner, half.repeat(inner), style_of(theme, bg, .Plain, 0))
+            if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, " ".repeat(full - right), page) }
             continue
         }
-        let column: u64 = 0
+        let column: u64 = margin
         for span in frame.rows[row].spans {
-            if column >= width { break }
+            if column >= right { break }
             let style = match span.mark {
                 .None => style_of(theme, span.color, bg, span.attr),
                 // A match keeps the theme's search colors; the current one stands out more.
                 .Match => style_of(theme, .SearchMatchText, .SearchMatchBg, span.attr | UNDERLINE),
                 .Current => style_of(theme, .SearchMatchText, .SearchMatchBg, span.attr | BOLD | REVERSE),
             }
+            if span.live && span.mark == .None { style.fg = breathe(theme.color(span.color), theme.color(live_alt(span.color)), part) }
             // Nothing with a control or escape byte reaches the grid, whatever built the row.
             let text = if terminal.has_term_hazard(span.text) { safe_one(span.text) } else { span.text.clone() }
-            column = terminal.put_str_clipped(mut grid, column, row, width - column, text, style)
+            column = terminal.put_str_clipped(mut grid, column, row, right - column, text, style)
         }
-        // To the end of the row even without a background: the canvas below has a color of its own.
+        // To the end of the content in its background, then the page on both sides.
         let rest = style_of(theme, .Plain, bg, 0)
-        while column < width { column = terminal.put_str(mut grid, column, row, " ", rest) }
+        while column < right { column = terminal.put_str(mut grid, column, row, " ", rest) }
+        if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, " ".repeat(full - right), page) }
         let rail = frame.rows[row].rail
-        if rail != .Plain && width > 0 {
-            let _ = terminal.put_str(mut grid, 0, row, RAIL, style_of(theme, rail, bg, 0))
+        if rail != .Plain && inner > 0 {
+            let _ = terminal.put_str(mut grid, margin, row, RAIL, style_of(theme, rail, bg, 0))
         }
     }
     if frame.cursor is .Some((column, row)) {
-        terminal.set_cursor(mut grid, column, row, true)
+        terminal.set_cursor(mut grid, margin + column, row, true)
     } else {
         terminal.set_cursor(mut grid, 0, 0, false)
     }

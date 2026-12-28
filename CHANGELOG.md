@@ -7,6 +7,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 ### Added
 
 - On Hyprland, `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor or type into a window. Each call needs your approval, even in Build mode.
+- In fullscreen mode, terminals that support it show in their tab or the taskbar that work is under way or waits for your answer.
 
 ### Changed
 
@@ -15,6 +16,8 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - The working row names the command or tool that runs and how long it has taken. In Ask mode, it and the window title say when a call waits for your answer.
 - A long edit shows its first 16 rows. `Ctrl+O` shows the rest.
 - After `Ctrl+C`, the editor says that a second press quits. You have 1.5 seconds for it, instead of half a second.
+- In fullscreen mode, the session is a centered column of at most 120 cells, the title stays at the top, and the `/` and `@` menus open above the editor, which keeps its place.
+- A light passes over the working row and the context line while work is under way, and once over the name of a new session. An idle screen does not move.
 
 ### Fixed
 

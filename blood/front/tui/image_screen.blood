@@ -67,19 +67,21 @@ priv fn at_cell(row: u64, column: u64, body: str) -> str {
 }
 
 /// What to write so that the terminal shows the pictures of `rows`. Nothing when they have not
-/// moved.
-pub fn Pictures.update(mut pictures: Pictures, protocol: ImageProtocol, view: View, rows: Vec<Line>) -> PictureUpdate {
+/// moved. `margin` is the frame's: the columns to the left of its rows. It only changes with the
+/// size of the window, after which `forget_places` has to be called anyway.
+pub fn Pictures.update(mut pictures: Pictures, protocol: ImageProtocol, view: View, rows: Vec<Line>, margin: u64) -> PictureUpdate {
+    let column = margin + CONTENT_COLUMN
     let now = placements(rows)
     let update = PictureUpdate {}
     if now == pictures.shown { return update }
     if protocol == .Kitty {
         update.after = kitty_clear()
-        for place in now { update.after.push(place_kitty(mut pictures, view, place)) }
+        for place in now { update.after.push(place_kitty(mut pictures, view, place, column)) }
     } else {
         // iTerm2 pictures go away only when something is written over them.
         for old in pictures.shown {
             for r in old.row..old.row + old.visible {
-                update.before.push(at_cell(r, CONTENT_COLUMN, " ".repeat(old.columns)))
+                update.before.push(at_cell(r, column, " ".repeat(old.columns)))
                 update.repaint = true
             }
         }
@@ -87,14 +89,14 @@ pub fn Pictures.update(mut pictures: Pictures, protocol: ImageProtocol, view: Vi
             // It cannot be cut, so a partly scrolled picture waits until all of it is on screen.
             if place.visible != place.rows { continue }
             let .Some(picture) = picture_of(view, place.item, place.picture) else { continue }
-            update.after.push(at_cell(place.row, CONTENT_COLUMN, iterm2_show(picture.data, place.columns)))
+            update.after.push(at_cell(place.row, column, iterm2_show(picture.data, place.columns)))
         }
     }
     pictures.shown = now.clone()
     update
 }
 
-priv fn place_kitty(mut pictures: Pictures, view: View, place: Placement) -> str {
+priv fn place_kitty(mut pictures: Pictures, view: View, place: Placement, column: u64) -> str {
     let .Some(picture) = picture_of(view, place.item, place.picture) else { return "" }
     let key = (view.generation, place.item, place.picture)
     let out: str = ""
@@ -110,7 +112,7 @@ priv fn place_kitty(mut pictures: Pictures, view: View, place: Placement) -> str
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(picture.data), .Standard) catch { std.Malformed { .. } => return out }
     let .Some((_, height)) = image_size(bytes.view_of(), picture.mime) else { return out }
     let (y, h) = source_strip(height, place)
-    out.push(at_cell(place.row, CONTENT_COLUMN, kitty_place(FIRST_ID + at, place.columns, place.visible, y, h)))
+    out.push(at_cell(place.row, column, kitty_place(FIRST_ID + at, place.columns, place.visible, y, h)))
     out
 }
 

@@ -1,8 +1,8 @@
 // The interactive mode on a real terminal: wait for input and core events, redraw, act.
 namespace front
 
-// Redraw interval while the spinner turns.
-priv const SPIN_NS: u64 = 80_000_000
+// Redraw interval while something animates.
+priv const ANIM_NS: u64 = 60_000_000
 
 /// What the interactive mode is started with.
 pub struct InteractiveOptions {
@@ -74,6 +74,9 @@ priv struct Session {
     picking: bool = false
     /// The last window title sent over OSC 0.
     last_title: str = ""
+    /// The last OSC 9;4 state and DECSCUSR shape sent, so only changes are written.
+    progress: u8 = 255
+    cursor_shape: u8 = 255
 }
 
 /// A fresh interactive state with the options that shape how a session starts.
@@ -190,6 +193,9 @@ priv fn serve_terminal(mut session: Session, commands: std.sync.Channel<wire.Com
         session.cols = 0
         session.rows = 0
         session.last_title = ""
+        // The new runtime starts without a progress state and with the terminal's own cursor.
+        session.progress = 255
+        session.cursor_shape = 255
         session.dirty = true
     }
 }
@@ -321,10 +327,10 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
         }
         session.copies = []
         let now = host.now()
-        let spinning = session.ui.view.busy()
+        let motion = needs_motion(session.ui, std.sys.Clock.now() / 1_000_000)
         // The editor says for a moment that another ctrl+c quits, and has to stop saying it.
         let quit_left = session.ui.quit_left(std.sys.Clock.now() / 1_000_000)
-        let tick = if spinning { now + SPIN_NS } else if quit_left > 0 { now + quit_left * 1_000_000 } else { 0 }
+        let tick = if motion { now + ANIM_NS } else if quit_left > 0 { now + quit_left * 1_000_000 } else { 0 }
         let deadline = rt.keys.wait_deadline(tick)
         rt.compact_rx()
         let ready = rt.poll_host(mut host, wake, deadline, mut scratch)
@@ -342,9 +348,14 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
         for input in inputs {
             take_input(mut session, commands, rt.rx.view_of(), if line_feed { ctrl_j() } else { input })
         }
-        if spinning && host.now() / SPIN_NS != now / SPIN_NS { session.dirty = true }
+        if motion && host.now() / ANIM_NS != now / ANIM_NS { session.dirty = true }
         if quit_left > 0 && session.ui.quit_left(std.sys.Clock.now() / 1_000_000) == 0 { session.dirty = true }
         if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 { session.dirty = true }
+    }
+    // The taskbar would go on showing work that has been left.
+    if !failed && session.scrollback is .None {
+        rt.set_progress(terminal.ProgressState.Hidden)
+        let _ = rt.flush(mut host)
     }
     // Pictures would stay over whatever the shell prints next.
     if session.scrollback is .None && session.ui.images == .Some(.Kitty) {
@@ -395,20 +406,56 @@ priv fn draw(mut session: Session, mut rt: tui.Runtime<Msg>, mut host: terminal.
         let taken = std.mem.replace(mut session.scrollback, .None)
         return draw_scrollback(mut session, move taken ?? Scrollback.new(), mut host, rt.caps.color, width, height, now)
     }
+    let wanted_progress = progress_code(session.ui)
+    if wanted_progress != session.progress {
+        session.progress = wanted_progress
+        rt.set_progress(progress_state(wanted_progress))
+    }
+    let wanted_cursor = cursor_code(session.ui)
+    if wanted_cursor != session.cursor_shape {
+        session.cursor_shape = wanted_cursor
+        rt.set_cursor_shape(cursor_shape(wanted_cursor))
+    }
     let frame = compose(mut session.ui, mut session.transcript, width, height, now)
     session.room = frame.room
     session.dirty = false
     let pictures = if session.ui.images is .Some(protocol) {
-        session.pictures.update(protocol, session.ui.view, frame.rows)
+        session.pictures.update(protocol, session.ui.view, frame.rows, frame.margin)
     } else {
         PictureUpdate {}
     }
     if !pictures.before.is_empty() && !host.write(std.bytes.of_str(pictures.before)) { return false }
     if pictures.repaint { terminal.redraw(mut rt.grid, mut rt.enc) }
     let soft = rt.caps.color == .Truecolor || rt.caps.color == .C256
-    let _ = rt.render_with_canvas(host.now(), { mut v => v.canvas("screen") }, { _, _, mut grid => paint(mut grid, frame, session.theme, soft) })
+    let _ = rt.render_with_canvas(host.now(), { mut v => v.canvas("screen") }, { _, _, mut grid => paint(mut grid, frame, session.theme, soft, now) })
     if !rt.flush(mut host) { return false }
     pictures.after.is_empty() || host.write(std.bytes.of_str(pictures.after))
+}
+
+// The taskbar or tab progress while work is under way: 0 hidden, 3 indeterminate, 4 paused.
+priv fn progress_code(ui: Ui) -> u8 {
+    if ui.asking is .Some(_) { return 4 }
+    if ui.view.busy() {
+        if ui.view.activity is .Retrying { return 4 }
+        return 3
+    }
+    0
+}
+
+// A paused bar is full, since an empty one may not be seen.
+priv fn progress_state(code: u8) -> terminal.ProgressState {
+    if code == 3 { terminal.ProgressState.Indeterminate }
+    else if code == 4 { terminal.ProgressState.Paused { pct: 100 } }
+    else { terminal.ProgressState.Hidden }
+}
+
+// A beam cursor while the editor has the keys, and the terminal's own otherwise.
+priv fn cursor_code(ui: Ui) -> u8 {
+    if !ui.scrollback && ui.overlay is .None && ui.screen is .None { 1 } else { 0 }
+}
+
+priv fn cursor_shape(code: u8) -> terminal.CursorShape {
+    if code == 1 { terminal.CursorShape.Bar } else { terminal.CursorShape.Default }
 }
 
 priv fn draw_scrollback(mut session: Session, move screen: Scrollback, mut host: terminal.Host, depth: terminal.ColorDepth, width: u64, height: u64, now_ms: u64) -> bool needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {

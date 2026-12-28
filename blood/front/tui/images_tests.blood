@@ -105,6 +105,19 @@ test "a picture is written into scrollback from the content column on" {
     assert inline_picture(.Kitty, view, first).starts_with("\x1b7\r\x1b[2C\x1b_G")
 }
 
+test "on a wide screen a picture is placed inside the centered column" {
+    let view = View.new("/w")
+    view.apply(.ToolStart(wire.ToolCall { id: "p", name: "read", args: "{}" }))
+    view.apply(.ToolEnd(wire.ToolResult { call_id: "p", tool: "read", content: [.Image { data: PNG_40_10, mime: "image/png" }] }))
+    let rows: Vec<Line> = []
+    for r in 0..3u64 { rows.push(Line { image: .Some(ImageRow { item: 0, picture: 0, row: r, rows: 3, columns: 27 }) }) }
+    let protocols: Vec<ImageProtocol> = [.Kitty, .Iterm2]
+    for protocol in protocols {
+        let pictures = Pictures {}
+        assert pictures.update(protocol, view, rows, 40).after.contains("\x1b[1;43H")
+    }
+}
+
 test "data that could end an escape sequence is never drawn" {
     let hostile = card("AAAA\x1b\\\x1b]0;x\x07", "image/\x1b[31mpng", .Some(.Kitty))
     assert picture_row_count(hostile) == 0

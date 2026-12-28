@@ -36,7 +36,7 @@ priv fn slice_into(mut row: Line, source: Line, start: u64, end: u64) {
         let next = at + span.text.len()
         let from = if start > at { start } else { at }
         let to = if end < next { end } else { next }
-        if from < to { row.add(span.text[from - at..to - at].clone(), span.color, span.attr) }
+        if from < to { row.spans.push(Span { text: span.text[from - at..to - at].clone(), color: span.color, attr: span.attr, live: span.live }) }
         at = next
     }
 }

@@ -1,9 +1,16 @@
 // One frame: the transcript over the status, editor or selector, and footer.
 namespace front
 
-// A cell that fills and drains, once a second or so.
-priv const PULSE: [str; 14] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█", "▇", "▆", "▅", "▄", "▃", "▂"]
-priv const PULSE_MS: u64 = 80
+// A braille spinner. It and the light on the label beside it take a step at a time.
+priv const SPINNER: [str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+priv const STEP_MS: u64 = 60
+// The cells of that light, and the steps between two passes.
+priv const SHIMMER_LIGHT: u64 = 3
+priv const SHIMMER_REST: u64 = 24
+// On a lower page the title is left out, so that the transcript keeps the rows.
+priv const TITLE_MIN_PAGE: u64 = 4
+/// The widest the fullscreen content column grows on a wide terminal.
+pub const FULL_CONTENT_WIDTH: u64 = 120
 priv const POPUP_ROWS: u64 = 8
 priv const OVERLAY_ROWS: u64 = 10
 priv const TODO_ROWS: u64 = 4
@@ -18,20 +25,36 @@ pub struct Frame {
     pub rows: Vec<Line> = []
     pub cursor: Option<(u64, u64)> = .None
     pub room: Room = Room {}
+    /// Empty columns kept on both sides of the centered content on a wide fullscreen terminal.
+    pub margin: u64 = 0
+    /// The width the rows were composed for, without the margins.
+    pub content: u64 = 0
+}
+
+/// Whether the frame has moving parts, which need a redraw without input: work under way, or a new welcome. An idle
+/// screen is still, so that it costs nothing.
+pub fn needs_motion(ui: Ui, now_ms: u64) -> bool {
+    if ui.view.busy() { return true }
+    let .Some(since) = ui.welcome_since else { return false }
+    now_ms.saturating_sub(since) < WELCOME_MS
 }
 
 /// Lays out the whole screen. Exactly `height` rows come back.
 pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, now_ms: u64) -> Frame {
-    let footer = footer_rows(ui.view, ui.branch, ui.home, width)
-    let panel = bottom_panel(ui, width, height, now_ms)
-    note_asking(mut ui, width, height)
+    // A wide terminal gets an editorial column with breathing room on both sides.
+    let content = std.num.min<u64>(width, FULL_CONTENT_WIDTH)
+    let margin = (width - content) / 2
+    let footer = footer_rows(ui.view, ui.branch, ui.home, content)
+    let panel = bottom_panel(ui, content, height, now_ms)
+    note_asking(mut ui, content, height)
     note_busy(mut ui, now_ms)
-    let above = status_rows(ui, width, height, now_ms)
+    let above = status_rows(ui, content, height, now_ms)
     // The editor keeps its place; the status and footer give way first on tiny screens.
     let fixed = above.len() + panel.rows.len() + footer.len()
     let page = if height > fixed + 1 { height - fixed } else { 1 }
-    let frame = Frame { room: Room { editor: content_width(width), transcript: page } }
-    for row in transcript_rows(mut ui, mut transcript, width, page) { frame.rows.push(row.clone()) }
+    let (shown, body) = transcript_rows(mut ui, mut transcript, content, page, now_ms)
+    let frame = Frame { room: Room { editor: content_width(content), transcript: body }, margin, content }
+    for row in shown { frame.rows.push(row.clone()) }
     for row in above { frame.rows.push(row.clone()) }
     let panel_top = frame.rows.len()
     for row in panel.rows { frame.rows.push(row.clone()) }
@@ -47,7 +70,7 @@ pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, 
     if panel.cursor is .Some((column, row)) && panel_top + row >= cut {
         frame.cursor = .Some((column, panel_top + row - cut))
     }
-    if ui.overlay is .None && ui.screen is .None && cut == 0 { search_box(mut frame, ui, width, page) }
+    if ui.overlay is .None && ui.screen is .None && cut == 0 { search_box(mut frame, ui, content, page) }
     frame
 }
 
@@ -59,7 +82,7 @@ pub fn compose_scrollback(mut ui: Ui, mut transcript: Transcript, width: u64, he
     let panel = bottom_panel(ui, width, height, now_ms)
     note_asking(mut ui, width, height)
     note_busy(mut ui, now_ms)
-    let frame = Frame { room: Room { editor: content_width(width), transcript: height } }
+    let frame = Frame { room: Room { editor: content_width(width), transcript: height }, content: width }
     let header = header_rows(ui, width)
     let same = transcript.take_same()
     // The title is as old as the first row below it.
@@ -132,37 +155,46 @@ priv fn header_rows(ui: Ui, width: u64) -> Vec<Line> {
     [title]
 }
 
-priv fn transcript_rows(mut ui: Ui, mut transcript: Transcript, width: u64, page: u64) -> Vec<Line> {
+// The rows above the status, and how many of them the transcript scrolls in: the title above it stays.
+priv fn transcript_rows(mut ui: Ui, mut transcript: Transcript, width: u64, page: u64, now_ms: u64) -> (Vec<Line>, u64) {
     transcript.update(ui.view, card_layout(ui, width))
     ui.view.mark_drawn()
-    let header = if welcomes(ui, transcript, width, page) { welcome_rows(ui, transcript, width, page) } else { header_rows(ui, width) }
-    let total = header.len() + transcript.height()
+    let welcome = welcomes(ui, transcript, width, page)
+    // It stays set while a menu takes the room of the welcome, so that closing the menu does not move it again.
+    if welcome && ui.welcome_since is .None { ui.welcome_since = .Some(now_ms) }
+    // A welcome is only shown where everything fits, so there is nothing to scroll below it.
+    let header: Vec<Line> = if welcome {
+        welcome_rows(ui, transcript, width, page, now_ms.saturating_sub(ui.welcome_since ?? now_ms))
+    } else if page < TITLE_MIN_PAGE {
+        []
+    } else {
+        header_rows(ui, width)
+    }
+    let body = page.saturating_sub(header.len())
+    let total = transcript.height()
     // New output below must not move what is being read.
     if ui.scroll > 0 && total > ui.seen_rows { ui.scroll += total - ui.seen_rows }
     ui.seen_rows = total
-    let most = total.saturating_sub(page)
+    let most = total.saturating_sub(body)
     if ui.scroll > most { ui.scroll = most }
-    reveal_match(mut ui, transcript, header, most, page)
+    reveal_match(mut ui, transcript, header.clone(), most, body)
     let first = most - ui.scroll
-    ui.first_row = first
+    ui.first_row = header.len() + first
     let rows: Vec<Line> = []
-    for i in 0..header.len() {
-        if i >= first && rows.len() < page { rows.push(header[i].clone()) }
-    }
-    let skip = first.saturating_sub(header.len())
-    for row in transcript.window(skip, page - rows.len()) { rows.push(row.clone()) }
+    for row in header { if rows.len() < page { rows.push(row.clone()) } }
+    for row in transcript.window(first, body) { rows.push(row.clone()) }
     while rows.len() < page { rows.push(blank()) }
-    mark_matches(ui, mut rows, first)
-    if ui.scroll > 0 {
+    mark_matches(ui, mut rows, header.len(), first)
+    if ui.scroll > 0 && rows.len() > header.len() {
         let below = ui.scroll
         rows[rows.len() - 1] = line(clip("  ↓ $below more rows", width), .Accent)
     }
-    rows
+    (rows, body)
 }
 
 // Brings an open search up to date with the rows, and scrolls to a newly selected match that is
-// out of sight.
-priv fn reveal_match(mut ui: Ui, transcript: Transcript, header: Vec<Line>, most: u64, page: u64) {
+// out of sight. The header stays visible at the top while the transcript scrolls under it.
+priv fn reveal_match(mut ui: Ui, transcript: Transcript, header: Vec<Line>, most: u64, body: u64) {
     let .Some(search) = ui.search.clone() else { return }
     let stamp = (transcript.version(), header.len())
     let rows: Option<Vec<str>> = .None
@@ -175,20 +207,29 @@ priv fn reveal_match(mut ui: Ui, transcript: Transcript, header: Vec<Line>, most
     let target = search.refresh(stamp, rows)
     ui.search = .Some(search)
     let .Some(segment) = target else { return }
+    if segment.row < header.len() || body == 0 { return }
     let first = most - ui.scroll
-    if segment.row >= first && segment.row < first + page { return }
-    let above = page / 3
-    let wanted = segment.row.saturating_sub(above)
+    let row = segment.row - header.len()
+    if row >= first && row < first + body { return }
+    let above = body / 3
+    let wanted = row.saturating_sub(above)
     ui.scroll = most - if wanted > most { most } else { wanted }
 }
 
-priv fn mark_matches(ui: Ui, mut rows: Vec<Line>, first: u64) {
+priv fn mark_matches(ui: Ui, mut rows: Vec<Line>, header_len: u64, first: u64) {
     let .Some(search) = ui.search else { return }
+    let seen = rows.len().saturating_sub(header_len)
     for i in 0..search.matches.len() {
         let current = i == search.selected
         for segment in search.matches[i].segments {
-            if segment.row < first || segment.row >= first + rows.len() { continue }
-            rows[segment.row - first].mark(segment.start, segment.end, if current { .Current } else { .Match })
+            let at: Option<u64> = if segment.row < header_len {
+                .Some(segment.row)
+            } else {
+                let body_row = segment.row - header_len
+                if body_row < first || body_row >= first + seen { .None } else { .Some(header_len + body_row - first) }
+            }
+            let .Some(row) = at else { continue }
+            if row < rows.len() { rows[row].mark(segment.start, segment.end, if current { .Current } else { .Match }) }
         }
     }
 }
@@ -259,12 +300,40 @@ priv fn doing(ui: Ui, now_ms: u64) -> (str, str) {
     ("Running $what", " · ${elapsed(now_ms.saturating_sub(first))}")
 }
 
+// Adds `text` with a light passing over it. Characters are never cut, since the text can hold wide ones.
+priv fn add_shimmer(mut row: Line, text: str, now_ms: u64) {
+    let end = now_ms / STEP_MS % (cells(text) + SHIMMER_REST)
+    let before: str = ""
+    let lit: str = ""
+    let after: str = ""
+    let column: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        let piece = text[i..next].clone()
+        let size = cells(piece)
+        if column >= end {
+            after.push(piece)
+        } else if column + SHIMMER_LIGHT >= end {
+            lit.push(piece)
+        } else {
+            before.push(piece)
+        }
+        column += size
+        i = next
+    }
+    row.add(before, .Muted)
+    row.add(lit, .Text)
+    row.add(after, .Muted)
+}
+
 priv fn status_rows(ui: Ui, width: u64, height: u64, now_ms: u64) -> Vec<Line> {
     let rows: Vec<Line> = []
     let (what, time) = doing(ui, now_ms)
     if ui.asking is .Some(_) {
         rows.push(blank())
-        let row = line("  ◈ ", .Warning)
+        let row = Line {}
+        row.add_live("  ◈ ", .Warning)
         row.add("Waiting for your answer", .Text)
         row.clip_to(width)
         rows.push(move row)
@@ -277,11 +346,11 @@ priv fn status_rows(ui: Ui, width: u64, height: u64, now_ms: u64) -> Vec<Line> {
             stop.add(" interrupt ", .Dim)
         }
         let row = Line {}
-        let frame = PULSE[now_ms / PULSE_MS % PULSE.len()]
+        let frame = SPINNER[now_ms / STEP_MS % SPINNER.len()]
         row.add("  $frame ", .Accent)
         // A long command gives way to the time and the key.
         let room = width.saturating_sub(4 + cells(time) + stop.width() + 2)
-        row.add(if room < 12 { what } else { clip(what, room) }, .Muted)
+        add_shimmer(mut row, if room < 12 { what } else { clip(what, room) }, now_ms)
         row.add(time, .Muted)
         row.clip_to(width)
         let _ = row.flush_right(stop, width)
@@ -379,6 +448,7 @@ priv fn editor_panel(ui: Ui, width: u64, height: u64, now_ms: u64) -> Panel {
     let above = if first > 0 { "↑ $first more" } else { "" }
     // The surface sets the editor apart; a rule is only drawn to carry a label.
     panel.rows.push(if above.is_empty() { top_edge(.ToolPendingBg) } else { border(width, .BorderMuted, above) })
+    let top = panel.rows.len()
     for i in first..first + visible {
         let row = rows[i]
         // The placeholder is drawn behind the cursor, which stays where typing starts.
@@ -387,14 +457,28 @@ priv fn editor_panel(ui: Ui, width: u64, height: u64, now_ms: u64) -> Panel {
     }
     let left = rows.len() - first - visible
     let below = if left > 0 { "↓ $left more" } else { "" }
-    panel.rows.push(context_line(ui.view.status, width, below))
+    // The regular mode writes every row below a change again, so there the line stays still.
+    let moves = ui.view.busy() && !ui.scrollback
+    panel.rows.push(if moves { context_line_live(ui.view.status, width, below, now_ms) } else { context_line(ui.view.status, width, below) })
     let wanted = CONTENT_COLUMN + column
     let column_at = if wanted < width { wanted } else { width.saturating_sub(1) }
-    panel.cursor = .Some((column_at, at - first + 1))
+    let cursor_row = top + (at - first)
     if ui.completion is .Some(completion) {
-        for row in completion.picker.rows(choice_width(width), POPUP_ROWS) { panel.choice(row) }
-        panel.rows.push(blank())
+        let menu = Panel {}
+        let menu_room = std.num.max<u64>(1, std.num.min<u64>(POPUP_ROWS, height.saturating_sub(8)))
+        for row in completion.picker.rows(choice_width(width), menu_room) { menu.choice(row) }
+        menu.rows.push(blank())
+        if ui.scrollback {
+            // The regular mode grows downwards, so a menu above the editor would push it away.
+            for row in menu.rows { panel.rows.push(row.clone()) }
+        } else {
+            // The editor stays where it is, above the footer.
+            cursor_row += menu.rows.len()
+            for row in panel.rows { menu.rows.push(row.clone()) }
+            panel.rows = menu.rows.clone()
+        }
     }
+    panel.cursor = .Some((column_at, cursor_row))
     panel
 }
 

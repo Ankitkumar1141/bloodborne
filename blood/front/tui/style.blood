@@ -33,6 +33,8 @@ pub struct Span {
     pub color: Tok = .Plain
     pub attr: u64 = 0
     pub mark: Mark = .None
+    /// The color breathes between its role and an accent while the work is live.
+    pub live: bool = false
 }
 
 /// Which row of which picture a screen row holds. `item` is the transcript entry.
@@ -102,6 +104,12 @@ pub fn inset(source: Line, bg: Tok, rail: Tok) -> Line {
 pub fn Line.add(mut l: Line, text: str, color: Tok, attr: u64 = 0) {
     if text.is_empty() { return }
     l.spans.push(Span { text: text.clone(), color, attr })
+}
+
+/// Appends a span whose color breathes while the work is live.
+pub fn Line.add_live(mut l: Line, text: str, color: Tok, attr: u64 = 0) {
+    if text.is_empty() { return }
+    l.spans.push(Span { text: text.clone(), color, attr, live: true })
 }
 
 /// The characters of a line without its styles.

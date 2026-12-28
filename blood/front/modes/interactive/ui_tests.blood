@@ -387,6 +387,163 @@ test "a frame fills the screen with transcript, editor and footer" {
     assert frame.cursor is .Some
 }
 
+test "a wide fullscreen frame centers its content in an editorial column" {
+    let ui = ready_ui()
+    let _ = ui.event(.MessageStart(.User { content: [.Text { text: "question" }], at_ms: 1 }))
+    let cache = Transcript {}
+    let wide = compose(mut ui, mut cache, 200, 30, 0)
+    assert wide.margin == 40 && wide.content == 120
+    assert wide.rows[0].width() == 120
+    assert wide.rows[0].plain().starts_with(" ◈ BLOODBORNE  ") && wide.rows[0].plain().ends_with("  ${wire.VERSION} ")
+    assert joined(wide.rows).contains("question")
+    let narrow = compose(mut ui, mut cache, 80, 24, 0)
+    assert narrow.margin == 0 && narrow.content == 80 && narrow.rows[0].width() == 80
+}
+
+test "the fullscreen header stays at the top while a long transcript scrolls" {
+    let ui = ready_ui()
+    for i in 0..40u64 { ui.view.note("line $i", false) }
+    let cache = Transcript {}
+    let frame = compose(mut ui, mut cache, 80, 20, 0)
+    let rows = plain(frame.rows)
+    assert rows[0].starts_with(" ◈ BLOODBORNE  ") && joined(frame.rows).contains("line 39")
+    ui.scroll = 8
+    let scrolled = plain(compose(mut ui, mut cache, 80, 20, 0).rows)
+    assert scrolled[0].starts_with(" ◈ BLOODBORNE  ") && std.text.join(scrolled, "\n").contains("more rows")
+}
+
+test "going up page by page shows every row of the transcript" {
+    let ui = ready_ui()
+    for i in 0..40u64 { ui.view.note("note $i.", false) }
+    let cache = Transcript {}
+    let seen: str = ""
+    for _ in 0..12 {
+        let frame = compose(mut ui, mut cache, 80, 20, 0)
+        seen.push(joined(frame.rows))
+        let _ = ui.key(code_key(terminal.KEY_PAGE_UP, 0), frame.room, 0)
+    }
+    for i in 0..40u64 { assert seen.contains("note $i.") }
+}
+
+test "on a low screen the title leaves its row to the transcript" {
+    let ui = ready_ui()
+    for i in 0..40u64 { ui.view.note("note $i.", false) }
+    let cache = Transcript {}
+    let low = joined(compose(mut ui, mut cache, 80, 8, 0).rows)
+    assert !low.contains("BLOODBORNE") && low.contains("note 39.")
+}
+
+test "an empty session has nothing to scroll and can be searched" {
+    let ui = ready_ui()
+    ui.view.note("read me", false)
+    let cache = Transcript {}
+    ui.scroll = 3
+    let shown = joined(compose(mut ui, mut cache, 80, 30, 0).rows)
+    assert ui.scroll == 0 && shown.contains("A coding agent") && !shown.contains("more rows")
+    let search = Search.open(0)
+    search.set_query("read me")
+    ui.search = .Some(search)
+    assert joined(compose(mut ui, mut cache, 80, 30, 0).rows).contains(" 1/1 ")
+}
+
+test "in the regular mode the slash menu stays below the editor" {
+    let ui = ready_ui()
+    ui.scrollback = true
+    let _ = keys_in(mut ui, "/")
+    let cache = Transcript {}
+    let frame = compose_scrollback(mut ui, mut cache, 80, 24, 0)
+    let rows = plain(frame.rows)
+    let menu_row = row_of(rows, "Switch to read-only Plan mode") ?? 0
+    assert frame.cursor is .Some((_, row)) && row < menu_row
+}
+
+test "the slash menu opens above the anchored editor" {
+    let ui = ready_ui()
+    let _ = keys_in(mut ui, "/")
+    let cache = Transcript {}
+    let frame = compose(mut ui, mut cache, 80, 24, 0)
+    let rows = plain(frame.rows)
+    let menu = row_of(rows, "Switch to read-only Plan mode")
+    let editor = row_of(rows, "  /")
+    let menu_row = menu ?? 99
+    let editor_row = editor ?? 99
+    assert menu is .Some(_) && editor is .Some(_) && menu_row < editor_row && editor_row == 20
+    assert frame.cursor is .Some((_, row)) && row == editor_row
+}
+
+test "the working spinner and status shimmer move with time" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let _ = ui.event(.AgentStart)
+    let first = joined(compose(mut ui, mut cache, 80, 24, 0).rows)
+    let later = joined(compose(mut ui, mut cache, 80, 24, 60).rows)
+    assert first.contains("Working… 0s") && later.contains("Working… 0s")
+    assert first != later
+}
+
+test "the welcome wordmark shimmers without changing its words" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let first = compose(mut ui, mut cache, 80, 30, 0)
+    let later = compose(mut ui, mut cache, 80, 30, 160)
+    assert joined(first.rows) == joined(later.rows)
+    let colors_a: Vec<Tok> = []
+    for row in first.rows { for span in row.spans { colors_a.push(span.color) } }
+    let colors_b: Vec<Tok> = []
+    for row in later.rows { for span in row.spans { colors_b.push(span.color) } }
+    assert colors_a != colors_b
+}
+
+test "the welcome moves once and then the idle screen is still" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    assert !needs_motion(ui, 0)
+    let _ = compose(mut ui, mut cache, 80, 30, 5_000)
+    assert needs_motion(ui, 5_000) && !needs_motion(ui, 5_000 + WELCOME_MS)
+    // The last frame that is drawn has no light left in it.
+    let last = compose(mut ui, mut cache, 80, 30, 5_000 + WELCOME_MS - 100)
+    for row in last.rows { for span in row.spans { assert span.color != .MdHeading && span.color != .MdCode } }
+    // A menu that hides the welcome does not make it move again; a new session does.
+    let _ = keys_in(mut ui, "/")
+    let _ = compose(mut ui, mut cache, 80, 24, 7_000)
+    ui.editor.clear()
+    ui.completion = .None
+    let _ = compose(mut ui, mut cache, 80, 24, 8_000)
+    assert !needs_motion(ui, 8_000)
+    let _ = ui.event(.Reset { messages: [] })
+    let _ = compose(mut ui, mut cache, 80, 24, 9_000)
+    assert needs_motion(ui, 9_000) && !needs_motion(ui, 60_000)
+    let _ = ui.event(.AgentStart)
+    assert needs_motion(ui, 60_000)
+}
+
+test "the light on the context line keeps its text and rests between passes" {
+    let status = wire.Status { cwd: "/w", model: .Some(model_of("alpha", true)), context_tokens: 100000 }
+    let still = context_line(status, 80, "")
+    let moving = context_line_live(status, 80, "", 600)
+    assert moving.plain() == still.plain() && moving.width() == 80 && moving.spans.len() > still.spans.len()
+    assert context_line_live(status, 80, "", 3_600).spans.len() == still.spans.len()
+    assert context_line_live(status, 80, "↓ 2 more", 600).spans.len() == context_line(status, 80, "↓ 2 more").spans.len()
+}
+
+test "a live span stays live when its row is wrapped or cut" {
+    let row = Line {}
+    row.add_live("◇ running ", .Accent)
+    row.add("word ".repeat(20), .Text)
+    let rows = wrap(row, 30)
+    assert rows.len() > 1 && rows[0].spans[0].live
+    row.clip_to(6)
+    assert row.spans[0].live && row.plain() == "◇ run…"
+}
+
+test "a live color goes to the other one and back" {
+    let from: terminal.Color = .Rgb { r: 0, g: 100, b: 200 }
+    let to: terminal.Color = .Rgb { r: 200, g: 100, b: 0 }
+    assert breathe(from, to, 0) == from && breathe(from, to, 255) == to
+    assert breathe(.Default, to, 0) == .Default && breathe(.Default, to, 255) == to
+    assert breath(0) == 0 && breath(BREATH_MS / 2) == 255 && breath(BREATH_MS) == 0
+}
+
 test "the masthead is one row with the name and the version that fits" {
     let ui = ready_ui()
     let _ = ui.event(.MessageStart(.User { content: [.Text { text: "question" }], at_ms: 1 }))
