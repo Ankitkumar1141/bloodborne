@@ -11,6 +11,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - When you look at another window, a notification or the terminal bell says that a call waits for your answer, or that work of 10 seconds or more has ended. Turn it off with `terminal.notifications` in `/settings`.
 - After you quit, the shell shows the session's name and the command that resumes it.
 - In fullscreen mode, terminals that support it show in their tab or the taskbar that work is under way or waits for your answer.
+- Plain read commands in `bash` (`cat`, `head`, `wc`, `stat` and others) run as [blood-bank](https://github.com/arxhr007/blood-bank) tools when it is installed under `$XDG_DATA_HOME/blood-bank/bin` or `~/.local/share/blood-bank/bin`.
 
 ### Changed
 
@@ -30,6 +31,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - Start with `hideThinkingBlock` and `treeFilterMode` from your settings. Hide the unused Share destination option.
 - Tell the parent when a subagent reaches 15 turns with work left to do.
 - Send `DELETE` when closing an MCP session over the native HTTP transport.
+- Send truncated `bash` results to the shell, so the last 2000 lines and the saved full output are kept instead of the first lines.
 
 ## [0.5.0] - 2026-12-27
 

@@ -3,9 +3,23 @@ namespace tools
 
 pub const BLOOD_CLI_NAMES: [str; 5] = ["bgrep", "bfd", "bdu", "bjq", "bawk"]
 
+pub const BANK_CLI_NAMES: [str; 20] = [
+    "bbat", "bhead", "btail", "bwc", "bcut", "buniq", "btac",
+    "bsha1sum", "bsha256sum", "bsha384sum", "bsha512sum", "bcksum", "bbase64",
+    "bbasename", "bdirname", "brealpath", "breadlink", "bstat", "bls", "bsed",
+]
+
 /// Whether `name` is one of the five Blood CLI tools.
 pub fn is_blood_cli(name: str) -> bool {
     for known in BLOOD_CLI_NAMES {
+        if name == known { return true }
+    }
+    false
+}
+
+/// Whether `name` is a blood-bank tool the bash tool may run.
+pub fn is_bank_cli(name: str) -> bool {
+    for known in BANK_CLI_NAMES {
         if name == known { return true }
     }
     false

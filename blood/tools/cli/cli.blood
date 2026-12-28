@@ -47,6 +47,19 @@ pub fn tool_directory(setup: Setup) -> str fails { Refusal } {
     dir
 }
 
+/// The path `name` runs from: the Blood CLI directory for the five tools, `bank_dir` for a
+/// blood-bank tool. `.None` when `bank_dir` is "" or the name is neither.
+pub fn binary_path(setup: Setup, name: str) -> Option<str> fails { Refusal } {
+    let directory = if is_blood_cli(name) {
+        tool_directory(setup)?
+    } else if is_bank_cli(name) && setup.bank_dir != "" {
+        setup.bank_dir.clone()
+    } else {
+        return .None
+    }
+    .Some("$directory/$name")
+}
+
 /// Runs a Blood CLI tool call.
 pub fn cli_tool(setup: Setup, name: str, args: std.json.Value) -> wire.ToolOutcome
     needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
@@ -85,8 +98,10 @@ pub fn run_blood_cli(setup: Setup, name: str, args: Vec<str>, stdin: str, second
     needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     let argv = command_args(name, args)?
     if stdin.len > MAX_STDIN_BYTES { fail Refusal { message: "Blood stdin exceeds 1 MiB" } }
-    let directory = tool_directory(setup)?
-    let program = "$directory/$name"
+    let program = match binary_path(setup, name)? {
+        .Some(path) => path,
+        .None => { fail Refusal { message: "No directory is set for $name" } }
+    }
     check_abort()?
     let spawned = try spawn_bare(program, argv, setup.cwd)
     let child = match move spawned {

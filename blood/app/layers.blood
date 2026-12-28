@@ -87,6 +87,9 @@ pub fn server_environment() -> Vec<(str, str)> needs { std.sys.Env } {
 pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Setup needs { std.sys.Env, std.sys.Fs } {
     let c = std.json.Cursor.new(settings.raw)
     let bin_dir = std.sys.Env.var_non_empty("BLOODBORNE_BIN_DIR") ?? std.path.join(place.home, ".local/bin")
+    let xdg_data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let data_home = if xdg_data.starts_with("/") { xdg_data.clone() } else { std.path.join(place.home, ".local/share") }
+    let bank_dir = std.path.join(data_home, "blood-bank/bin")
     // Read from the user's own file only: a project must not be able to ask for the keys.
     let keys_allowed = std.json.Cursor.new(settings.global).bool_or("shellApiKeys", false) ?? false
     let hidden: Vec<str> = if keys_allowed { [TOKEN_VARIABLE.clone()] } else { secret_variables() }
@@ -95,6 +98,7 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
         home: place.home.clone(),
         tmp_dir: std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp",
         bin_dir: bin_dir.clone(),
+        bank_dir: bank_dir.clone(),
         shell: c.str_or("shellPath", "") ?? "",
         command_prefix: c.str_or("shellCommandPrefix", "") ?? "",
         shell_env: tools.shell_environment(std.sys.Env.vars(), bin_dir),

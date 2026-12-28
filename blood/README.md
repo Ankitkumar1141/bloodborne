@@ -30,6 +30,7 @@ blood run catalog.main -- <pi checkout>/packages/ai/src/providers/data ai/models
 | --- | --- | --- |
 | `/usr/bin/curl` | Model requests and web tools | Requests fail unless `BLOODBORNE_TRANSPORT=native` is set |
 | `bgrep`, `bfd`, `bdu`, `bjq`, `bawk` from [Blood's apps](https://github.com/anomalyco/blood/tree/dev/apps), in `~/.local/bin` or `BLOODBORNE_BIN_DIR` | Search tools, `blood_scout`, and the `read`, `edit` and `bash` shortcuts | Those tools return an error; `read`, `edit` and `bash` work without the shortcuts |
+| `bbat`, `bhead`, `btail`, `bwc`, `bcut`, `buniq`, `btac`, `bsha1sum`, `bsha256sum`, `bsha384sum`, `bsha512sum`, `bcksum`, `bbase64`, `bbasename`, `bdirname`, `brealpath`, `breadlink`, `bstat`, `bls`, `bsed` from [blood-bank](https://github.com/arxhr007/blood-bank), in `$XDG_DATA_HOME/blood-bank/bin`, default `~/.local/share/blood-bank/bin` | `bash` shortcuts for plain reads such as `cat`, `head`, `wc` and `stat` | Those commands stay with the shell |
 | `bash`, or the shell in the `shellPath` setting | The `bash` tool and `!` commands | `/bin/sh` runs them. A `shellPath` that does not exist is an error |
 | `/bin/sh` | `!command` values in `models.json`, `auth.json` and `mcp.json`, and Claude chats | Those values are not resolved, and Claude chats fail |
 | `blood` | Declarations and callers in `blood_scout` | It says so and uses `bgrep` and `bfd` |
@@ -140,7 +141,7 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **The core tools use them when they are installed.** `tools/native.blood` decides, and without them each tool keeps its own way.
   - `read` lists a folder with `bfd` and suggests similar paths when a file is missing.
   - `edit` shows the lines `bgrep` finds for the longest line of a missing `oldText`.
-  - `bash` runs a plain `grep`, `rg`, `find`, `fd`, `ls`, `du`, `jq` or `awk` command as the matching tool. Shell syntax, flags it does not know and exit codes above 1 go to the shell.
+  - `bash` runs a plain `grep`, `rg`, `find`, `fd`, `ls`, `du`, `jq` or `awk` command as the matching tool, and plain reads such as `cat`, `head`, `wc` or `stat` as the matching [blood-bank](https://github.com/arxhr007/blood-bank) tool. Shell syntax, flags it does not know, truncated output and exit codes above 1 go to the shell, and so does exit code 1 of a blood-bank tool. Commands that change files always stay with the shell. `ls -l` through blood-bank orders names by bytes, not by locale, and does not mark ACLs.
 - **`blood_scout` asks the compiler.** In a Blood workspace it runs `blood map --sig --json` and `blood show --callers --json`, without provider secrets in their environment. If that fails, it says why and uses `bgrep` and `bfd`.
 - **Hunt Mode programs reach the machine through tools.** `vm` declares `caps: []`, and `scripts/verify-native.sh` checks that it does not use `std.sys` or `std.os`. `HostGate` in `tools/cli/blood_tool.blood` checks every call: the tool must be in `allow` and active, with at most 32 calls and 64 KiB for arguments and replies.
 - **Ask mode waits for a yes.** `--ask` or `/ask` holds back edits, commands, MCP calls and hand-offs, also those of subagents (`agent/harness/approval.blood`).

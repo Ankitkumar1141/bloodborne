@@ -30,3 +30,16 @@ test "provider retries and the idle limit come from the settings" {
         assert config_with([], r#"{"retry":{"maxDelayMs":7}}"#)?.max_retry_delay_ms == 7
     }
 }
+
+test "tool setup finds blood-bank under the user data directory" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/usr/bin")])?) } {
+        assert tool_setup(test_place(), "/w", agent.settings_from("{}", "{}")).bank_dir == "/h/.local/share/blood-bank/bin"
+    }
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("XDG_DATA_HOME", "/data"), ("PATH", "/usr/bin")])?) } {
+        assert tool_setup(test_place(), "/w", agent.settings_from("{}", "{}")).bank_dir == "/data/blood-bank/bin"
+    }
+    // A relative XDG_DATA_HOME is ignored, as the specification says.
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("XDG_DATA_HOME", "relative"), ("PATH", "/usr/bin")])?) } {
+        assert tool_setup(test_place(), "/w", agent.settings_from("{}", "{}")).bank_dir == "/h/.local/share/blood-bank/bin"
+    }
+}

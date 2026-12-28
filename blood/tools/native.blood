@@ -1,26 +1,24 @@
-// The five Blood CLI tools as the other tools use them: where the binaries are, which plain shell
+// The Blood CLI tools and blood-bank's as the other tools use them: where the binaries are, which plain shell
 // commands one of them replaces, and the word splitting that decides.
 namespace tools
 
 /// One shell command a Blood CLI tool runs instead.
 pub struct Route {
-    /// `bgrep`, `bfd`, `bdu`, `bjq` or `bawk`.
+    /// `bgrep`, `bfd`, `bdu`, `bjq`, `bawk` or a blood-bank tool.
     pub tool: str
     pub args: Vec<str> = []
     /// Operands that must be directories for the route to hold; `ls FILE` prints something else.
     pub check_dirs: Vec<str> = []
+    /// Any non-zero exit goes to the shell.
+    pub any_exit_to_shell: bool = false
 }
 
 /// The path of the Blood tool `name` when its binary is installed, else `.None`.
 pub fn cli_binary(setup: Setup, name: str) -> Option<str> needs { std.sys.Fs } {
-    if !is_blood_cli(name) { return .None }
-    let tried = try tool_directory(setup)
+    let tried = try binary_path(setup, name)
     match tried {
-        .Ok(dir) => {
-            let path = "$dir/$name"
-            if path_exists(path) { .Some(path) } else { .None }
-        }
-        .Err(_) => .None,
+        .Ok(.Some(path)) => if path_exists(path) { .Some(path) } else { .None },
+        _ => .None,
     }
 }
 
@@ -60,13 +58,173 @@ pub fn route_command(command: str) -> Option<Route> {
     if program == "rg" { return grep_route(program, rest, true) }
     if program == "fd" { return fd_route(rest) }
     if program == "find" { return find_route(rest) }
-    if program == "ls" { return ls_route(rest) }
+    if program == "ls" {
+        match ls_route(rest) {
+            .Some(route) => return .Some(route),
+            .None => return bank_route(program, rest),
+        }
+    }
     if program == "du" { return du_route(rest) }
     if program == "jq" { return jq_route(rest) }
     if program == "awk" || program == "gawk" || program == "mawk" || program == "nawk" {
         return awk_route(rest)
     }
+    bank_route(program, rest)
+}
+
+priv const NO_LIMIT: u64 = std.u64.MAX
+
+priv struct BankRoute {
+    pub program: str
+    pub tool: str
+    /// Flags without a value, then flags with one.
+    pub flags: str
+    pub valued: str
+    /// How many operands the route takes.
+    pub least: u64
+    pub most: u64
+    /// Pairs of flags of which the original lets the last one win. The tools do not.
+    pub either: str = ""
+    /// Flags of which one must be there, because the output without them differs.
+    pub needs: str = ""
+    /// The output names its operands, which the originals quote when they are unusual.
+    pub prints_names: bool = false
+}
+
+// File-changing commands, sort, diff and comm stay with the shell: the shell runs a command
+// again when the tool fails, which is only safe for commands that read, and sort/diff/comm give
+// other results.
+priv const BANK_ROUTES: [BankRoute; 19] = [
+    BankRoute { program: "cat", tool: "bbat", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "head", tool: "bhead", flags: "qv", valued: "nc", least: 1, most: NO_LIMIT, either: "qvnc", prints_names: true },
+    BankRoute { program: "tail", tool: "btail", flags: "qv", valued: "nc", least: 1, most: NO_LIMIT, either: "qvnc", prints_names: true },
+    BankRoute { program: "wc", tool: "bwc", flags: "lc", valued: "", least: 1, most: NO_LIMIT, needs: "lc" },
+    BankRoute { program: "cut", tool: "bcut", flags: "s", valued: "dfb", least: 1, most: NO_LIMIT },
+    BankRoute { program: "uniq", tool: "buniq", flags: "cdu", valued: "", least: 1, most: 1 },
+    BankRoute { program: "tac", tool: "btac", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "sha1sum", tool: "bsha1sum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "sha256sum", tool: "bsha256sum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "sha384sum", tool: "bsha384sum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "sha512sum", tool: "bsha512sum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "cksum", tool: "bcksum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "base64", tool: "bbase64", flags: "", valued: "w", least: 1, most: 1 },
+    BankRoute { program: "basename", tool: "bbasename", flags: "a", valued: "s", least: 1, most: NO_LIMIT },
+    BankRoute { program: "dirname", tool: "bdirname", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "realpath", tool: "brealpath", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "readlink", tool: "breadlink", flags: "fe", valued: "", least: 1, most: NO_LIMIT, either: "fe" },
+    BankRoute { program: "stat", tool: "bstat", flags: "L", valued: "c", least: 1, most: NO_LIMIT, needs: "c" },
+    BankRoute { program: "ls", tool: "bls", flags: "laAhtdrSRFp1", valued: "", least: 0, most: 1, either: "aAFpSt", prints_names: true },
+]
+
+// A plain read as its blood-bank tool, keeping only flags whose meaning matches.
+priv fn bank_route(program: str, rest: Vec<str>) -> Option<Route> {
+    if program == "sed" { return sed_route(rest) }
+    for row in BANK_ROUTES {
+        if row.program == program { return row_route(row, rest) }
+    }
     .None
+}
+
+priv fn row_route(row: BankRoute, rest: Vec<str>) -> Option<Route> {
+    let counts = row.program == "head" || row.program == "tail"
+    let args: Vec<str> = []
+    let seen = ""
+    let operands: u64 = 0
+    let i: u64 = 0
+    // `head -20 FILE`: the old form of a count goes with no other option, and in tail with one file.
+    if counts && rest.len() > 1 && rest[0].starts_with("-") && is_count(rest[0][1u64..rest[0].len]) && all_digits(rest[0][1u64..rest[0].len]) {
+        if rest[1].starts_with("-") || (row.program == "tail" && rest.len() != 2) { return .None }
+        args.push(rest[0].clone())
+        i = 1
+    }
+    while i < rest.len() {
+        let word = rest[i].clone()
+        if word == "-" || word.starts_with("--") { return .None }
+        if !word.starts_with("-") {
+            if row.prints_names && !is_plain_name(word) { return .None }
+            args.push(word.clone())
+            operands += 1
+            i += 1
+            continue
+        }
+        if operands > 0 { return .None }
+        let j: u64 = 1
+        while j < word.len {
+            let flag = word.byte(j)
+            let takes_value = find_byte(row.valued, flag, 0).is_some()
+            if !takes_value && find_byte(row.flags, flag, 0).is_none() { return .None }
+            if find_byte(seen, flag, 0).is_some() { return .None }
+            seen.push(word[j..j + 1])
+            args.push(one_flag(word, j))
+            if takes_value {
+                let value = word[j + 1..word.len].clone()
+                if value == "" {
+                    if i + 1 >= rest.len() { return .None }
+                    i += 1
+                    value = rest[i].clone()
+                }
+                if value.contains("\n") || (counts && !is_count(value)) { return .None }
+                if row.program == "stat" && !is_stat_format(value) { return .None }
+                args.push(value)
+                j = word.len
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if operands < row.least || operands > row.most { return .None }
+    for at in 0u64..row.either.len / 2 {
+        let first = find_byte(seen, row.either.byte(at * 2), 0)
+        let second = find_byte(seen, row.either.byte(at * 2 + 1), 0)
+        if first.is_some() && second.is_some() { return .None }
+    }
+    let ready = row.needs == ""
+    for at in 0u64..row.needs.len {
+        if find_byte(seen, row.needs.byte(at), 0).is_some() { ready = true }
+    }
+    if !ready { return .None }
+    .Some(Route { tool: row.tool.clone(), args, any_exit_to_shell: true })
+}
+
+// A count for head or tail. For zero, btail prints names that tail leaves out.
+priv fn is_count(value: str) -> bool {
+    let at: u64 = if value.starts_with("-") || value.starts_with("+") { 1 } else { 0 }
+    at < value.len && value.byte(at) >= '1' && value.byte(at) <= '9'
+}
+
+// `sed -n 10,20p FILE` as `bsed`. Any other script can write files or run commands.
+priv fn sed_route(rest: Vec<str>) -> Option<Route> {
+    if rest.len() < 3 || rest[0] != "-n" || rest[1] == "" { return .None }
+    for i in 0u64..rest[1].len {
+        let c = rest[1].byte(i)
+        if !(c >= '0' && c <= '9') && find_byte(",;p$$", c, 0).is_none() { return .None }
+    }
+    for file in rest.slice(2, rest.len()) {
+        if file.starts_with("-") { return .None }
+    }
+    .Some(Route { tool: "bsed", args: rest.clone(), any_exit_to_shell: true })
+}
+
+// The directives stat and bstat print alike, without a width or a precision.
+priv fn is_stat_format(format: str) -> bool {
+    let i: u64 = 0
+    while i < format.len {
+        if format.byte(i) == '%' {
+            i += 1
+            if i >= format.len || find_byte("nsaAhiUGugFxXyYzZ%", format.byte(i), 0).is_none() { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+// A name the originals print without quotes.
+priv fn is_plain_name(name: str) -> bool {
+    for i in 0u64..name.len {
+        let byte = name.byte(i)
+        if !is_word_byte(byte) || byte >= 0x80u8 || byte == '=' || byte == '^' || byte == ':' { return false }
+    }
+    true
 }
 
 /// Splits a shell command into words when it uses no shell syntax: quotes and backslash escapes

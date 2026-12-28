@@ -23,7 +23,7 @@ Run these in `blood/`:
 - A folder inside a package is only a place and keeps the package's namespace. A new `package.blood` is for a boundary of capabilities, C code or optional dependencies.
 - A new tool states its `access`. Take the strictest one that is true, and never take it from what an outside program says about itself.
 - Secrets never go into arguments, errors or logs. `curl` reads them from stdin.
-- The four core tools reach the five Blood CLI binaries only through `tools/native.blood`, and fall back to their own path when a binary is missing. Routing a shell command means the same arguments and the same result; anything else stays with the shell.
+- The four core tools reach the five Blood CLI binaries and blood-bank's tools only through `tools/native.blood`, and fall back to their own path when a binary is missing; blood-bank's tools are never model-visible tools. Routing a shell command means the same arguments and the same result; anything else stays with the shell.
 - In Blood workspaces, `blood_scout` queries `blood map --sig --json` and `blood show --callers --json` with a minimal environment (never provider secrets), preserves compiler diagnostics when the binary is missing or a query fails, and falls back explicitly to `bgrep`/`bfd` instead of reporting failed queries as empty results.
 - `agent/export_html/export_assets.blood` and `ai/models/catalog_data.blood` are generated or copied; do not edit them by hand.
 - Tests sit beside the file they test as `*_tests.blood`, and use layers (`std.sys.MemFs`, `std.sys.Clock.Fixed`, the fakes in `agent/testing`) instead of the network or the user's profile. A fixed bug gets a test that fails without the fix.

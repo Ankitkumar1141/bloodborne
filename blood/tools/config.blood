@@ -10,6 +10,8 @@ pub struct Setup {
     pub tmp_dir: str = "/tmp"
     /// Directory holding the Blood CLI binaries; "" means `~/.local/bin`.
     pub bin_dir: str = ""
+    /// Directory holding blood-bank's binaries; "" means they are not used.
+    pub bank_dir: str = ""
     /// The `shellPath` setting; "" means /bin/bash, then bash or sh from PATH.
     pub shell: str = ""
     /// Lines run before every bash command.

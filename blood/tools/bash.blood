@@ -2,7 +2,7 @@
 // group on timeout or abort.
 namespace tools
 
-pub const BASH_DESCRIPTION: str = "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds. A plain grep, find, ls, du, jq or awk command runs as bgrep, bfd, bdu, bjq or bawk when that Blood tool is installed."
+pub const BASH_DESCRIPTION: str = "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds. A plain grep, find, ls, du, jq or awk command runs as bgrep, bfd, bdu, bjq or bawk when that Blood tool is installed, and plain reads such as cat, head, wc or stat as their blood-bank tool."
 
 pub const BASH_SCHEMA: str = "{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell command to execute\"},\"timeout\":{\"type\":\"number\",\"description\":\"Timeout in seconds (optional, no default timeout)\"}}}"
 
@@ -61,6 +61,12 @@ pub fn bash_tool(setup: Setup, args: std.json.Value, on: str -> ()) -> wire.Tool
 priv fn native_route(setup: Setup, command: str, timeout: Option<f64>, on: str -> ())
     -> Option<wire.ToolOutcome> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } {
     let .Some(route) = route_command(command) else { return .None }
+    // bls and bstat print times, and their tools start with an empty environment.
+    if route.tool == "bls" || route.tool == "bstat" {
+        for entry in setup.shell_env {
+            if entry.starts_with("TZ=") { return .None }
+        }
+    }
     // Operands a route needs to be directories are checked here, where the file system is.
     for dir in route.check_dirs {
         let path = resolve_path(dir, setup.cwd, setup.home)
@@ -75,8 +81,15 @@ priv fn native_route(setup: Setup, command: str, timeout: Option<f64>, on: str -
         .None => 60u64,
     }
     let .Some(result) = run_native(setup, route.tool, route.args, "", seconds) else { return .None }
-    // Exit 2 and up is the tool refusing the command line: the shell may still accept it.
-    if result.exit_code > 1 { return .None }
+    // A truncated result is the shell's to show, with its last 2000 lines and saved output.
+    if result.truncated { return .None }
+    // Exit 2 and up is the tool refusing the command line: the shell may still accept it. A
+    // blood-bank route gives every non-zero exit to the shell.
+    if route.any_exit_to_shell {
+        if result.exit_code != 0 { return .None }
+    } else if result.exit_code > 1 {
+        return .None
+    }
     on("")
     let text = if result.output == "" { "(no output)" } else { result.output.clone() }
     on(text.clone())

@@ -219,6 +219,17 @@ priv fn native_bin_setup(dir: str, name: str, body: str) -> Setup
     setup
 }
 
+// A session working in `dir` whose blood-bank tools are fakes in `dir/bank`.
+priv fn bank_bin_setup(dir: str, name: str, body: str) -> Setup
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let bank = "$dir/bank"
+    if !path_exists(bank) { std.sys.Fs.create_dir(bank)? }
+    fake_cli(bank, name, body)?
+    let setup = setup_in(dir)
+    setup.bank_dir = bank.clone()
+    setup
+}
+
 priv fn runoff(setup: Setup, command: str) -> Result<wire.ToolOutcome, Refusal>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } {
     let w = std.json.Writer.new()
@@ -269,6 +280,136 @@ test "shell syntax, a refused command line and a missing binary stay with the sh
         assert settled(runoff(listing, "ls needle.txt")) == "accepted: needle.txt\n"
         // Without the binary, ls is the shell's.
         assert settled(runoff(setup_in(dir), "ls src")) == "accepted: a.ts\n"
+    }
+}
+
+test "blood-bank routes run from bank_dir and fall back on failure" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-bank")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/a.txt", "one\ntwo\n")?
+        // A blood-bank tool is found in bank_dir, even when bin_dir also has that name.
+        let setup = native_bin_setup(dir, "bbat", "printf 'bin\\n'")?
+        let bank = "$dir/bank"
+        std.sys.Fs.create_dir(bank)?
+        fake_cli(bank, "bbat", "printf 'bank\\n'")?
+        setup.bank_dir = bank.clone()
+        let routed = runoff(setup, "cat a.txt")?
+        assert said(routed) == "bank\n"
+        assert str_arg(details_of(routed), "routedThrough") == "bbat"
+        // Exit 1 is the shell's to answer.
+        let failing = bank_bin_setup(dir, "bbat", "exit 1")?
+        let fell = runoff(failing, "cat a.txt")?
+        assert said(fell) == "one\ntwo\n"
+        assert str_arg(details_of(fell), "routedThrough") == ""
+        // Without bank_dir, bin_dir is not searched for a blood-bank tool.
+        let no_bank = native_bin_setup(dir, "bbat", "printf 'bin\\n'")?
+        let shelled = runoff(no_bank, "cat a.txt")?
+        assert said(shelled) == "one\ntwo\n"
+        assert str_arg(details_of(shelled), "routedThrough") == ""
+    }
+}
+
+test "truncated routed output goes to the shell" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-truncated")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/a.txt", "one\n")?
+        std.sys.Fs.create_dir("$dir/src")?
+        put("$dir/src/a.txt", "needle\n")?
+        let many = "i=0; while [ \"$$i\" -lt 2100 ]; do echo line-$$i; i=$$((i+1)); done"
+        let bank = bank_bin_setup(dir, "bbat", many)?
+        let cat = runoff(bank, "cat a.txt")?
+        assert said(cat) == "one\n"
+        assert str_arg(details_of(cat), "routedThrough") == ""
+        let bin = "$dir/bin"
+        if !path_exists(bin) { std.sys.Fs.create_dir(bin)? }
+        fake_cli(bin, "bgrep", many)?
+        let grep_setup = setup_in(dir)
+        grep_setup.bin_dir = bin.clone()
+        let grep = runoff(grep_setup, "grep -rn needle src")?
+        assert said(grep) == "src/a.txt:1:needle\n"
+        assert str_arg(details_of(grep), "routedThrough") == ""
+    }
+}
+
+test "a TZ entry keeps blood-bank ls and stat in the shell" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-bank-tz")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/a.txt", "one\n")?
+        let setup = bank_bin_setup(dir, "bls", "printf 'bank\\n'")?
+        let routed = runoff(setup, "ls -l a.txt")?
+        assert said(routed) == "bank\n"
+        assert str_arg(details_of(routed), "routedThrough") == "bls"
+        setup.shell_env = ["TZ=UTC"]
+        let shelled = runoff(setup, "ls -l a.txt")?
+        assert str_arg(details_of(shelled), "routedThrough") == ""
+        assert said(shelled).ends_with("a.txt\n")
+        let stat = bank_bin_setup(dir, "bstat", "printf 'bank\\n'")?
+        stat.shell_env = ["TZ=UTC"]
+        let statted = runoff(stat, "stat -c %s a.txt")?
+        assert str_arg(details_of(statted), "routedThrough") == ""
+        assert said(statted) != "bank\n"
+    }
+}
+
+/// The real blood-bank binary directory, when it is installed there.
+priv fn installed_bank_tools() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (name, value) in std.sys.Env.vars() {
+        if name != "HOME" { continue }
+        let dir = "$value/.local/share/blood-bank/bin"
+        for tool in BANK_CLI_NAMES {
+            if !path_exists("$dir/$tool") { return .None }
+        }
+        return .Some(dir)
+    }
+    .None
+}
+
+// What `command` printed, once `tool` and not the shell ran it.
+priv fn bank_says(setup: Setup, tool: str, command: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } {
+    match runoff(setup, command) {
+        .Ok(outcome) => {
+            let through = str_arg(details_of(outcome), "routedThrough")
+            if through == tool { said(outcome) } else { "ran through '$through'" }
+        }
+        .Err(refusal) => refusal.message.clone(),
+    }
+}
+
+test "the installed blood-bank tools answer routed shell commands" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let .Some(bin) = installed_bank_tools() else { return }
+        let temp = std.test.TempDir.with_prefix("tools-bank-real")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/a.txt", "one\ntwo\nthree\n")?
+        put("$dir/dup.txt", "a\na\nb\n")?
+        put("$dir/fields.txt", "x:1:y\nz:2:w\n")?
+        std.sys.Fs.create_dir("$dir/sub")?
+        let setup = setup_in(dir)
+        setup.bank_dir = bin.clone()
+        assert bank_says(setup, "bbat", "cat a.txt") == "one\ntwo\nthree\n"
+        assert bank_says(setup, "bhead", "head -n 2 a.txt") == "one\ntwo\n"
+        assert bank_says(setup, "btail", "tail -n 1 a.txt") == "three\n"
+        assert bank_says(setup, "bwc", "wc -l a.txt") == "3 a.txt\n"
+        assert bank_says(setup, "bcut", "cut -d : -f 2 fields.txt") == "1\n2\n"
+        assert bank_says(setup, "buniq", "uniq dup.txt") == "a\nb\n"
+        assert bank_says(setup, "btac", "tac a.txt") == "three\ntwo\none\n"
+        assert bank_says(setup, "bsha256sum", "sha256sum a.txt").ends_with("  a.txt\n")
+        assert bank_says(setup, "bcksum", "cksum a.txt").ends_with(" 14 a.txt\n")
+        assert bank_says(setup, "bbase64", "base64 -w 0 a.txt") == "b25lCnR3bwp0aHJlZQo="
+        assert bank_says(setup, "bbasename", "basename -a -s .txt a.txt fields.txt") == "a\nfields\n"
+        assert bank_says(setup, "bdirname", "dirname a.txt sub/b.txt") == ".\nsub\n"
+        assert bank_says(setup, "brealpath", "realpath a.txt").ends_with("/a.txt\n")
+        assert bank_says(setup, "bstat", "stat -L -c %s a.txt") == "14\n"
+        assert bank_says(setup, "bls", "ls -l a.txt").ends_with(" a.txt\n")
+        assert bank_says(setup, "bsed", "sed -n 1,2p a.txt") == "one\ntwo\n"
     }
 }
 
