@@ -70,18 +70,16 @@ test "a turn that ends in the todo list still opens the tree at its reply" {
 test "/hotkeys names the tree label key and lists no unhandled actions" {
     let ui = ready_ui()
     let _ = ui.keys.apply_json("{\"app.session.tree\":\"ctrl+k\",\"app.session.fork\":\"ctrl+y\"}")
-    let _ = keys_in(mut ui, "/hotkeys")
-    let _ = press(mut ui, enter(), 0)
-    let shown = notices(ui)
-    assert shown.len() == 1
-    assert shown[0].contains("ctrl+l: Edit tree label")
-    assert shown[0].contains("ctrl+s: Summarize branch and navigate")
+    let shown: str = ""
+    for help in ui.keys.help(true) { shown.push("${help.place} ${help.keys}: ${help.what}\n") }
+    assert shown.contains("In /tree ctrl+l: Edit tree label")
+    assert shown.contains("In /tree ctrl+s: Summarize branch and navigate")
     for stale in [
         "Page up in editor", "Page down in editor", "Copy selection", "Previous prompt in transcript",
         "Next prompt in transcript", "Session tree", "Fork session",
         "shift+l: Edit tree label", "Fold tree branch", "Unfold tree branch", "Toggle tree label timestamps",
         "Tree filter:", "Clear all models", "Toggle all models for provider", "Move model up", "Move model down", "Save thinking level",
-    ] { assert !shown[0].contains(stale) }
+    ] { assert !shown.contains(stale) }
 }
 
 // #5

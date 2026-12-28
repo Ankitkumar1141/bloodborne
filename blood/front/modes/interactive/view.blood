@@ -118,6 +118,25 @@ pub fn View.busy(view: View) -> bool {
     !(view.activity is .Idle)
 }
 
+/// The positions of the calls that are running. They all come after the last reply, so a long run costs no more to look at.
+pub fn View.running(view: View) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = view.items.len()
+    while at > view.settled_to {
+        at -= 1
+        if view.items[at].entry is .Reply(_) { break }
+        if view.items[at].entry is .Tool(tool) && tool.state == .Running { out.push(at) }
+    }
+    out.reverse()
+    out
+}
+
+/// Whether the reply that is arriving is still at its thinking.
+pub fn View.thinks(view: View) -> bool {
+    let .Some(at) = view.open_reply else { return false }
+    view.items[at].entry is .Reply(reply) && !reply.parts.is_empty() && reply.parts[reply.parts.len() - 1] is .Thinking { .. }
+}
+
 /// Notes that every entry has been drawn as it is now.
 pub fn View.mark_drawn(mut view: View) { view.drawn_to = view.items.len() }
 

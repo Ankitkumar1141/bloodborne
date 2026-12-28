@@ -376,8 +376,10 @@ priv fn session(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.os
     check(mut watch, "ctrl+j breaks the line without sending", row_count(watch, "first") == 1 && row_count(watch, "second") == 1 && row_count(watch, "Working") == 0)
     keys(mut child, mut watch, "\x03")?
     check(mut watch, "ctrl+c clears the editor", row_count(watch, "second") == 0)
-    // A second ctrl+c within half a second would exit.
-    settle_for(mut child, mut watch, 700)
+    // A second ctrl+c would exit for as long as the editor says so. Nothing else redraws it then.
+    expect(mut child, mut watch, "and says that another one quits", "ctrl+c again to quit · up for your draft")
+    settle_for(mut child, mut watch, 1700)
+    check(mut watch, "but not for long", row_count(watch, "again to quit") == 0 && row_count(watch, "Ask anything") == 1)
 
     keys(mut child, mut watch, "\x1b[200~pasted one\npasted\x1b]0;PASTED\x07 two\x1b[201~")?
     expect(mut child, mut watch, "takes a bracketed paste as text", "pasted two")
@@ -405,7 +407,7 @@ priv fn session(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.os
     keys(mut child, mut watch, "\t")?
     expect(mut child, mut watch, "tab inserts the path", "@src/main.rs")
     keys(mut child, mut watch, "\x03")?
-    settle_for(mut child, mut watch, 700)
+    settle_for(mut child, mut watch, 1700)
 
     keys(mut child, mut watch, "\x03")?
     child.write_all(std.bytes.of_str("\x03"))?

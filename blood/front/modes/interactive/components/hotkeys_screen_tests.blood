@@ -1,0 +1,50 @@
+// The list of keys: places, narrowing and moving.
+namespace front
+
+priv fn hotkeys_ui() -> Ui {
+    let ui = ready_ui()
+    let _ = keys_in(mut ui, "/hotkeys")
+    let _ = press(mut ui, enter(), 0)
+    ui
+}
+
+test "/hotkeys opens a list by place and leaves the transcript alone" {
+    let ui = hotkeys_ui()
+    assert ui.screen is .Some(.Hotkeys(_)) && ui.view.items.is_empty()
+    let cache = Transcript {}
+    let shown = joined(compose(mut ui, mut cache, 80, 40, 0).rows)
+    assert shown.contains("Keyboard Shortcuts") && shown.contains("  General\n  › ") && shown.contains("1 of ")
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+    let last = joined(compose(mut ui, mut cache, 80, 40, 0).rows)
+    assert last.contains("In /scoped-models") && !last.contains("  General\n")
+    let _ = press(mut ui, escape(), 0)
+    assert ui.screen is .None
+}
+
+test "a chord with several uses is listed with each place" {
+    let ui = hotkeys_ui()
+    let _ = keys_in(mut ui, "ctrl+s")
+    let cache = Transcript {}
+    let rows = plain(compose(mut ui, mut cache, 80, 40, 0).rows)
+    for (place, what) in [("In /resume", "Toggle sort"), ("In /tree", "Summarize branch and navigate"), ("In /scoped-models", "Save model selection")] {
+        assert row_of(rows, place) is .Some(heading) && row_of(rows, what) is .Some(row) && row > heading && rows[row].contains("ctrl+s ")
+    }
+    let _ = ui.paste("zzz")
+    assert joined(compose(mut ui, mut cache, 80, 40, 0).rows).contains("No matching keys")
+}
+
+test "the keys that scroll are left out where the terminal scrolls" {
+    let keys = default_keybindings()
+    assert keys.help(true).len() > keys.help(false).len()
+    for help in keys.help(false) { assert help.place != SCROLLING }
+}
+
+test "the list of keys fits small screens" {
+    let ui = hotkeys_ui()
+    for size in [(20u64, 8u64), (40, 14), (50, 16)] {
+        let cache = Transcript {}
+        let frame = compose(mut ui, mut cache, size.0, size.1, 0)
+        assert frame.rows.len() == size.1
+        for row in frame.rows { assert row.width() <= size.0 }
+    }
+}

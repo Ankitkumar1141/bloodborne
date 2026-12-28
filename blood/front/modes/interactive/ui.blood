@@ -1,8 +1,10 @@
 // The interactive state: what a key, a paste or a core event changes, and what has to be done.
 namespace front
 
-// A second ctrl+c or escape within this time counts as a double press.
+// A second escape within this time counts as a double press.
 priv const DOUBLE_PRESS_MS: u64 = 500
+// For a second ctrl+c there is more time, since the editor says after the first one what it does.
+priv const QUIT_PRESS_MS: u64 = 1500
 priv const WHEEL_ROWS: u64 = 3
 
 /// What the terminal loop has to do after an input.
@@ -88,7 +90,11 @@ pub struct Ui {
     priv files: Option<Vec<str>> = .None
     /// When the work under way was first drawn.
     pub busy_since: Option<u64> = .None
+    /// The calls that were running in the last frame, and when each was first drawn.
+    pub call_starts: Vec<(str, u64)> = []
     priv cleared_ms: Option<u64> = .None
+    /// The last ctrl+c put a draft into the history.
+    pub draft_kept: bool = false
     priv escaped_ms: Option<u64> = .None
     /// The next typed character is a jump target; true jumps forward.
     priv jump: Option<bool> = .None
@@ -428,11 +434,10 @@ priv fn app_key(mut ui: Ui, event: terminal.Event, room: Room, now_ms: u64, mut 
         return true
     }
     if keys.is(event, "app.clear") {
-        let again = if ui.cleared_ms is .Some(at) { now_ms.saturating_sub(at) <= DOUBLE_PRESS_MS } else { false }
-        if again {
+        if ui.quit_left(now_ms) > 0 {
             quit(mut ui, mut effects)
         } else {
-            ui.editor.clear()
+            ui.draft_kept = ui.editor.set_aside()
             close_completion(mut ui)
             ui.cleared_ms = .Some(now_ms)
         }
@@ -477,6 +482,12 @@ priv fn app_key(mut ui: Ui, event: terminal.Event, room: Room, now_ms: u64, mut 
         return false
     }
     true
+}
+
+/// The milliseconds in which another ctrl+c quits. Zero when it would only clear the editor.
+pub fn Ui.quit_left(ui: Ui, now_ms: u64) -> u64 {
+    let .Some(at) = ui.cleared_ms else { return 0 }
+    if ui.editor.is_empty() { (at + QUIT_PRESS_MS).saturating_sub(now_ms) } else { 0 }
 }
 
 // A second escape on an empty editor runs the command the setting names.

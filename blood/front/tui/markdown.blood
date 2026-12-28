@@ -1,6 +1,11 @@
 // Markdown as styled lines: headings, lists, quotes, code blocks, tables and inline styles.
 namespace front
 
+priv const NO_LIMIT: u64 = std.u64.MAX
+// The cells between two columns of a table, and the fewest a column that has to wrap can have.
+priv const COLUMN_GAP: u64 = 3
+priv const MIN_COLUMN: u64 = 8
+
 priv struct Marks {
     bold: u64 = 0
     italic: u64 = 0
@@ -13,6 +18,8 @@ priv struct Marks {
 priv struct Writer {
     base: Tok
     base_attr: u64
+    /// The cells a row may take. Only tables look at it: the caller wraps everything else.
+    width: u64 = NO_LIMIT
     lines: Vec<Line> = []
     /// Quote bars and list indent in front of every row.
     prefix: Vec<Span> = []
@@ -22,9 +29,10 @@ priv struct Writer {
     marker: Option<Span> = .None
 }
 
-/// Renders `source`. Text takes `base` and `base_attr` unless markdown gives it another style.
-pub fn markdown(source: str, base: Tok, base_attr: u64 = 0) -> Vec<Line> {
-    let out = Writer { base, base_attr }
+/// Renders `source`. Text takes `base` and `base_attr` unless markdown gives it another style. Tables are made to fit
+/// in `width` cells; other lines can be longer.
+pub fn markdown(source: str, base: Tok, base_attr: u64 = 0, width: u64 = NO_LIMIT) -> Vec<Line> {
+    let out = Writer { base, base_attr, width }
     write_blocks(mut out, safe(source))
     trim_end_gaps(mut out)
     out.lines
@@ -217,38 +225,107 @@ priv fn cell(out: Writer, source: [u8], attr: u64, mut inlines: md.Inlines) -> V
     spans
 }
 
+priv fn spans_width(spans: Vec<Span>) -> u64 {
+    let width: u64 = 0
+    for span in spans { width += cells(span.text) }
+    width
+}
+
+// The widths of columns that would like to have `natural`, when there are `room` cells for all of them: the wide ones
+// share what the others leave. Nothing if that is too little to read.
+priv fn fit_columns(natural: Vec<u64>, room: u64) -> Option<Vec<u64>> {
+    let widths = natural.clone()
+    let left = room
+    let wide: Vec<u64> = []
+    for i in 0..natural.len() { wide.push(i) }
+    while !wide.is_empty() {
+        let share = left / wide.len()
+        let still: Vec<u64> = []
+        for i in wide { if natural[i] > share { still.push(i) } }
+        if still.len() == wide.len() {
+            if share < MIN_COLUMN { return .None }
+            let spare = left % wide.len()
+            for n in 0..wide.len() { widths[wide[n]] = if n < spare { share + 1 } else { share } }
+            return .Some(widths)
+        }
+        for i in wide { if natural[i] <= share { left -= natural[i] } }
+        wide = still
+    }
+    .Some(widths)
+}
+
 priv fn write_table(mut out: Writer, rows: Vec<Vec<Vec<Span>>>) {
-    let widths: Vec<u64> = []
+    let natural: Vec<u64> = []
     for row in rows {
         for i in 0..row.len() {
-            let width: u64 = 0
-            for span in row[i] { width += cells(span.text) }
-            if i == widths.len() { widths.push(width) }
-            if width > widths[i] { widths[i] = width }
+            let width = spans_width(row[i])
+            if i == natural.len() { natural.push(width) }
+            if width > natural[i] { natural[i] = width }
         }
     }
+    let taken = spans_width(out.prefix) + COLUMN_GAP * natural.len().saturating_sub(1)
+    let .Some(widths) = fit_columns(natural, out.width.saturating_sub(taken)) else {
+        write_records(mut out, rows)
+        return
+    }
+    // Rows of several lines need an empty one between them to be told apart.
+    let airy = widths != natural
     for r in 0..rows.len() {
-        let spans: Vec<Span> = []
-        for i in 0..rows[r].len() {
-            if i > 0 { spans.push(Span { text: "   " }) }
-            let width: u64 = 0
-            for span in rows[r][i] {
-                width += cells(span.text)
-                spans.push(span.clone())
-            }
-            if width < widths[i] { spans.push(Span { text: " ".repeat(widths[i] - width) }) }
-        }
-        put(mut out, spans)
+        if r > 1 && airy { gap(mut out) }
+        table_row(mut out, rows[r], widths)
         if r == 0 {
             let rule: str = ""
             for i in 0..widths.len() {
-                if i > 0 { rule.push("   ") }
+                if i > 0 { rule.push(" ".repeat(COLUMN_GAP)) }
                 rule.push("─".repeat(widths[i]))
             }
             put(mut out, [Span { text: rule, color: .MdCodeBlockBorder }])
         }
     }
     gap(mut out)
+}
+
+// One row of a table, on as many lines as its longest cell needs.
+priv fn table_row(mut out: Writer, row: Vec<Vec<Span>>, widths: Vec<u64>) {
+    let wrapped: Vec<Vec<Line>> = []
+    let high: u64 = 1
+    for i in 0..row.len() {
+        let lines = wrap(Line { spans: row[i].clone() }, widths[i])
+        high = std.num.max<u64>(high, lines.len())
+        wrapped.push(move lines)
+    }
+    for n in 0..high {
+        let spans: Vec<Span> = []
+        for i in 0..wrapped.len() {
+            if i > 0 { spans.push(Span { text: " ".repeat(COLUMN_GAP) }) }
+            let width: u64 = 0
+            if n < wrapped[i].len() {
+                width = wrapped[i][n].width()
+                for span in wrapped[i][n].spans { spans.push(span.clone()) }
+            }
+            if width < widths[i] { spans.push(Span { text: " ".repeat(widths[i] - width) }) }
+        }
+        put(mut out, spans)
+    }
+}
+
+// A table without room for its columns: each row as a list of `Header: value`.
+priv fn write_records(mut out: Writer, rows: Vec<Vec<Vec<Span>>>) {
+    for r in 0..rows.len() {
+        // The header stands on its own only when there is nothing below it.
+        if r == 0 && rows.len() > 1 { continue }
+        for i in 0..rows[r].len() {
+            if spans_width(rows[r][i]) == 0 { continue }
+            let spans: Vec<Span> = []
+            if r > 0 && spans_width(rows[0][i]) > 0 {
+                for span in rows[0][i] { spans.push(span.clone()) }
+                spans.push(Span { text: ": ", color: .Muted })
+            }
+            for span in rows[r][i] { spans.push(span.clone()) }
+            put(mut out, spans)
+        }
+        gap(mut out)
+    }
 }
 
 // The rows of one run of inline markdown. Line breaks in the source start new rows.

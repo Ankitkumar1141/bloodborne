@@ -242,7 +242,7 @@ priv fn use_theme(mut session: Session, theme: Theme) {
     session.transcript.redraw()
 }
 
-/// The terminal window title: session name or project folder, prefixed while working.
+/// The terminal window title: session name or project folder, prefixed while working or waiting for an answer.
 pub fn window_title(ui: Ui) -> str {
     let label: str = if ui.view.status.session_name is .Some(name) && !name.trim().is_empty() {
         safe_one(name.trim())
@@ -253,7 +253,7 @@ pub fn window_title(ui: Ui) -> str {
         let folder = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
         if folder.is_empty() || folder == "/" { "bloodborne" } else { folder }
     }
-    let prefix: str = if ui.view.busy() { "Working: " } else { "" }
+    let prefix: str = if ui.asking is .Some(_) { "Waiting for you: " } else if ui.view.busy() { "Working: " } else { "" }
     if label == "bloodborne" { "${prefix}bloodborne" } else { "${prefix}$label - bloodborne" }
 }
 
@@ -322,7 +322,9 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
         session.copies = []
         let now = host.now()
         let spinning = session.ui.view.busy()
-        let tick = if spinning { now + SPIN_NS } else { 0 }
+        // The editor says for a moment that another ctrl+c quits, and has to stop saying it.
+        let quit_left = session.ui.quit_left(std.sys.Clock.now() / 1_000_000)
+        let tick = if spinning { now + SPIN_NS } else if quit_left > 0 { now + quit_left * 1_000_000 } else { 0 }
         let deadline = rt.keys.wait_deadline(tick)
         rt.compact_rx()
         let ready = rt.poll_host(mut host, wake, deadline, mut scratch)
@@ -341,6 +343,7 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
             take_input(mut session, commands, rt.rx.view_of(), if line_feed { ctrl_j() } else { input })
         }
         if spinning && host.now() / SPIN_NS != now / SPIN_NS { session.dirty = true }
+        if quit_left > 0 && session.ui.quit_left(std.sys.Clock.now() / 1_000_000) == 0 { session.dirty = true }
         if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 { session.dirty = true }
     }
     // Pictures would stay over whatever the shell prints next.

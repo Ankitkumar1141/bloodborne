@@ -18,8 +18,8 @@ priv fn same_lines(a: Vec<Line>, b: Vec<Line>) -> bool {
 }
 
 // The first length at which the pieces differ from the whole, and how often the whole had to be rendered.
-priv fn compare_steps(source: str, step: u64) -> (Option<u64>, u64) {
-    let live = LiveMarkdown.new(.Text)
+priv fn compare_steps(source: str, step: u64, width: u64 = NO_LIMIT) -> (Option<u64>, u64) {
+    let live = LiveMarkdown.new(.Text, 0, width)
     let settled: Vec<Line> = []
     let whole: u64 = 0
     let at: u64 = 0
@@ -27,7 +27,7 @@ priv fn compare_steps(source: str, step: u64) -> (Option<u64>, u64) {
         at = std.num.min<u64>(at + step, source.len())
         while !source.is_char_boundary(at) { at += 1 }
         let text = source[..at].trim()
-        let want = markdown(text, .Text)
+        let want = markdown(text, .Text, 0, width)
         let .Some(lines) = live.next(text) else {
             whole += 1
             continue
@@ -45,6 +45,14 @@ priv const MIXED: str = "# Title\n\nSome **bold** `a[0]` and arr[1] text\nover t
 test "a growing text looks like the whole text after every piece" {
     for step in [1u64, 2, 3, 7, 40, 1000] {
         let (differs, whole) = compare_steps(MIXED, step)
+        assert differs is .None && whole == 0
+    }
+}
+
+test "a growing table looks like the whole one at every width" {
+    let table = "before\n\n| name | what it is for |\n|---|---|\n| one | several words in a cell |\n| two | few |\n\nafter"
+    for width in [10u64, 24, 80] {
+        let (differs, whole) = compare_steps(table, 1, width)
         assert differs is .None && whole == 0
     }
 }

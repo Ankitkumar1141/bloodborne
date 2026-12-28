@@ -100,7 +100,8 @@ priv fn start_live(mut cached: Cached, reply: Reply, at: u64, thinking: bool, be
     cached.lone = false
     for row in move reply_rows(above, layout) { cached.rows.push(move row) }
     if cached.rows.len() > 1 { cached.rows.push(blank()) }
-    let text = if thinking { LiveMarkdown.new(.ThinkingText, ITALIC) } else { LiveMarkdown.new(.Text) }
+    let room = content_width(layout.width)
+    let text = if thinking { LiveMarkdown.new(.ThinkingText, ITALIC, room) } else { LiveMarkdown.new(.Text, 0, room) }
     LiveReply { part: at, before, thinking, text, settled: cached.rows.len() }
 }
 
@@ -264,7 +265,7 @@ priv fn padded(lines: Vec<Line>, width: u64, bg: Tok, rail: Tok) -> Vec<Line> {
 }
 
 priv fn user_rows(text: str, images: u64, layout: Layout) -> Vec<Line> {
-    let lines = markdown(text, .UserMessageText)
+    let lines = markdown(text, .UserMessageText, 0, content_width(layout.width))
     if images > 0 { lines.push(line("[$images image(s)]", .Muted)) }
     let out: Vec<Line> = [top_edge(.UserMessageBg)]
     for row in padded(lines, layout.width, .UserMessageBg, .BorderAccent) { out.push(row.clone()) }
@@ -281,11 +282,11 @@ priv fn reply_rows(reply: Reply, layout: Layout) -> Vec<Line> {
         match part {
             .Text { text } => {
                 hidden = false
-                if !text.trim().is_empty() { block = markdown(text.trim(), .Text) }
+                if !text.trim().is_empty() { block = markdown(text.trim(), .Text, 0, content_width(layout.width)) }
             }
             .Thinking { text } => {
                 if layout.show_thinking {
-                    if !text.trim().is_empty() { block = markdown(text.trim(), .ThinkingText, ITALIC) }
+                    if !text.trim().is_empty() { block = markdown(text.trim(), .ThinkingText, ITALIC, content_width(layout.width)) }
                 } else if !hidden {
                     // Neighbouring thinking blocks share one label.
                     hidden = true
@@ -318,7 +319,7 @@ priv fn summary_rows(text: str, layout: Layout) -> Vec<Line> {
     let lines: Vec<Line> = [Line { spans: [Span { text: "Compacted", color: .CustomMessageLabel, attr: BOLD }] }]
     if layout.expanded {
         lines.push(blank())
-        for row in markdown(text, .CustomMessageText) { lines.push(row.clone()) }
+        for row in markdown(text, .CustomMessageText, 0, content_width(layout.width)) { lines.push(row.clone()) }
     } else {
         let keys = layout.expand_keys.clone()
         lines.push(line("Earlier messages were summarized · $keys", .CustomMessageText))

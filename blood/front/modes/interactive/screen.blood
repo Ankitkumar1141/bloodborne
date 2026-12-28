@@ -23,7 +23,7 @@ pub struct Frame {
 /// Lays out the whole screen. Exactly `height` rows come back.
 pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, now_ms: u64) -> Frame {
     let footer = footer_rows(ui.view, ui.branch, ui.home, width)
-    let panel = bottom_panel(ui, width, height)
+    let panel = bottom_panel(ui, width, height, now_ms)
     note_asking(mut ui, width, height)
     note_busy(mut ui, now_ms)
     let above = status_rows(ui, width, height, now_ms)
@@ -56,7 +56,7 @@ pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, 
 pub fn compose_scrollback(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, now_ms: u64, kept: u64 = 0) -> Frame {
     transcript.update(ui.view, card_layout(ui, width))
     ui.view.mark_drawn()
-    let panel = bottom_panel(ui, width, height)
+    let panel = bottom_panel(ui, width, height, now_ms)
     note_asking(mut ui, width, height)
     note_busy(mut ui, now_ms)
     let frame = Frame { room: Room { editor: content_width(width), transcript: height } }
@@ -75,25 +75,36 @@ pub fn compose_scrollback(mut ui: Ui, mut transcript: Transcript, width: u64, he
 }
 
 // What is above the footer: a screen, a selector or the editor.
-priv fn bottom_panel(ui: Ui, width: u64, height: u64) -> Panel {
+priv fn bottom_panel(ui: Ui, width: u64, height: u64, now_ms: u64) -> Panel {
     let panel = if ui.screen is .Some(open) {
         screen_panel(ui, open, width, height)
     } else if ui.overlay is .Some(overlay) {
         overlay_panel(ui, overlay, width, height)
     } else {
-        return editor_panel(ui, width, height)
+        return editor_panel(ui, width, height, now_ms)
     }
     panel.raise()
     panel
 }
 
-// Remembers when the work being shown began.
+// Remembers when the work being shown began, and each call in it.
 priv fn note_busy(mut ui: Ui, now_ms: u64) {
     if !ui.view.busy() {
         ui.busy_since = .None
     } else if ui.busy_since is .None {
         ui.busy_since = .Some(now_ms)
     }
+    let starts: Vec<(str, u64)> = []
+    // A call that waits for a yes has not begun.
+    if ui.asking is .None {
+        for at in ui.view.running() {
+            let .Tool(tool) = ui.view.items[at].entry else { continue }
+            let since = now_ms
+            for known in ui.call_starts { if known.0 == tool.call_id { since = known.1 } }
+            starts.push((tool.call_id.clone(), since))
+        }
+    }
+    ui.call_starts = starts
 }
 
 priv fn card_layout(ui: Ui, width: u64) -> Layout {
@@ -230,29 +241,50 @@ priv fn first_key(label: str) -> str {
     if end == 0 { label.clone() } else { label[..end].clone() }
 }
 
+// What is being done, and for how long. Nothing while idle.
+priv fn doing(ui: Ui, now_ms: u64) -> (str, str) {
+    let spent = elapsed(now_ms.saturating_sub(ui.busy_since ?? now_ms))
+    match ui.view.activity {
+        .Idle => return ("", ""),
+        .Working => {},
+        .Retrying { attempt, max, delay_ms, error: _ } => return ("Retrying $attempt of $max in ${delay_ms / 1000}s…", ""),
+        .Compacting { reason: _ } => return ("Compacting context…", " $spent"),
+    }
+    let calls = ui.view.running()
+    if calls.is_empty() { return (if ui.view.thinks() { "Thinking…" } else { "Working…" }, " $spent") }
+    let first = now_ms
+    for start in ui.call_starts { first = std.num.min<u64>(first, start.1) }
+    let what: str = "${calls.len()} tools"
+    if calls.len() == 1 && ui.view.items[calls[0]].entry is .Tool(tool) { what = call_in_short(tool, ui.home) }
+    ("Running $what", " · ${elapsed(now_ms.saturating_sub(first))}")
+}
+
 priv fn status_rows(ui: Ui, width: u64, height: u64, now_ms: u64) -> Vec<Line> {
     let rows: Vec<Line> = []
-    let cancel = short_key(ui.keys.label("app.interrupt"))
-    let since = ui.busy_since ?? now_ms
-    let spent = elapsed(now_ms.saturating_sub(since))
-    let message: str = match ui.view.activity {
-        .Idle => "",
-        .Working => "Working… $spent",
-        .Retrying { attempt, max, delay_ms, error: _ } => "Retrying $attempt of $max in ${delay_ms / 1000}s…",
-        .Compacting { reason: _ } => "Compacting context… $spent",
-    }
-    if !message.is_empty() {
+    let (what, time) = doing(ui, now_ms)
+    if ui.asking is .Some(_) {
         rows.push(blank())
+        let row = line("  ◈ ", .Warning)
+        row.add("Waiting for your answer", .Text)
+        row.clip_to(width)
+        rows.push(move row)
+    } else if !what.is_empty() {
+        rows.push(blank())
+        let stop = Line {}
+        let cancel = short_key(ui.keys.label("app.interrupt"))
+        if !cancel.is_empty() {
+            stop.add(cancel, .Text)
+            stop.add(" interrupt ", .Dim)
+        }
         let row = Line {}
         let frame = PULSE[now_ms / PULSE_MS % PULSE.len()]
         row.add("  $frame ", .Accent)
-        row.add(clip(message, width.saturating_sub(4)), .Muted)
-        if !cancel.is_empty() {
-            let stop = Line {}
-            stop.add(cancel, .Text)
-            stop.add(" interrupt ", .Dim)
-            let _ = row.flush_right(stop, width)
-        }
+        // A long command gives way to the time and the key.
+        let room = width.saturating_sub(4 + cells(time) + stop.width() + 2)
+        row.add(if room < 12 { what } else { clip(what, room) }, .Muted)
+        row.add(time, .Muted)
+        row.clip_to(width)
+        let _ = row.flush_right(stop, width)
         rows.push(move row)
         if ui.view.activity is .Retrying { error, .. } {
             let reason = safe_one(error)
@@ -326,7 +358,15 @@ priv fn picked_todos(todos: Vec<wire.TodoItem>) -> Vec<u64> {
     order
 }
 
-priv fn editor_panel(ui: Ui, width: u64, height: u64) -> Panel {
+// What the empty editor says: what it takes, or after ctrl+c what another one does.
+priv fn placeholder(ui: Ui, now_ms: u64) -> str {
+    if ui.quit_left(now_ms) == 0 { return PLACEHOLDER }
+    let again = "${short_key(ui.keys.label("app.clear"))} again to quit"
+    let back = short_key(ui.keys.label("tui.editor.cursorUp"))
+    if ui.draft_kept && !back.is_empty() { "$again · $back for your draft" } else { again }
+}
+
+priv fn editor_panel(ui: Ui, width: u64, height: u64, now_ms: u64) -> Panel {
     let color: Tok = if ui.editor.text.starts_with("!") { .BashMode } else { level_color(ui.view.status.thinking) }
     let room = content_width(width)
     let text = ui.editor.text.clone()
@@ -342,7 +382,7 @@ priv fn editor_panel(ui: Ui, width: u64, height: u64) -> Panel {
     for i in first..first + visible {
         let row = rows[i]
         // The placeholder is drawn behind the cursor, which stays where typing starts.
-        let shown = if text.is_empty() { line(clip(PLACEHOLDER, room), .Dim) } else { line(safe_one(text[row.start..row.end].clone()), .Text) }
+        let shown = if text.is_empty() { line(clip(placeholder(ui, now_ms), room), .Dim) } else { line(safe_one(text[row.start..row.end].clone()), .Text) }
         panel.rows.push(inset(shown, .ToolPendingBg, color))
     }
     let left = rows.len() - first - visible

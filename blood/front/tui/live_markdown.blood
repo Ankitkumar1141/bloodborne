@@ -5,6 +5,7 @@ namespace front
 pub struct LiveMarkdown {
     priv base: Tok
     priv base_attr: u64
+    priv width: u64
     /// The text whose lines have been given out as final. It ends where the last block starts.
     priv done: str = ""
     /// The last line with text that was given out and the gaps after it, which a later block can still take away.
@@ -20,7 +21,7 @@ pub struct LiveLines {
 }
 
 /// Nothing rendered yet. The arguments are those of `markdown`.
-pub fn LiveMarkdown.new(base: Tok, base_attr: u64 = 0) -> LiveMarkdown { LiveMarkdown { base, base_attr } }
+pub fn LiveMarkdown.new(base: Tok, base_attr: u64 = 0, width: u64 = NO_LIMIT) -> LiveMarkdown { LiveMarkdown { base, base_attr, width } }
 
 /// The next lines, or nothing if `source` does not continue the last one in a way that keeps what was given out:
 /// then the caller has to render all of it with `markdown`.
@@ -36,7 +37,7 @@ pub fn LiveMarkdown.next(mut m: LiveMarkdown, source: str) -> Option<LiveLines> 
     let out = LiveLines {}
     let cut = last_block_start(text)
     if cut > 0 {
-        let writer = Writer { base: m.base, base_attr: m.base_attr, lines: std.mem.take(mut m.held) }
+        let writer = Writer { base: m.base, base_attr: m.base_attr, width: m.width, lines: std.mem.take(mut m.held) }
         let given: u64 = if has_text(writer.lines) { 1 } else { 0 }
         write_blocks(mut writer, text[..cut])
         // A gap can still go. A line with text cannot.
@@ -48,7 +49,7 @@ pub fn LiveMarkdown.next(mut m: LiveMarkdown, source: str) -> Option<LiveLines> 
         m.done.push(first_lines(rest, newlines(text[..cut])))
         text = text[cut..].clone()
     }
-    let writer = Writer { base: m.base, base_attr: m.base_attr, lines: m.held.clone() }
+    let writer = Writer { base: m.base, base_attr: m.base_attr, width: m.width, lines: m.held.clone() }
     let given: u64 = if has_text(m.held) { 1 } else { 0 }
     write_blocks(mut writer, text)
     trim_end_gaps(mut writer)

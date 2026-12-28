@@ -4,6 +4,7 @@ namespace front
 // Rows of output shown while collapsed, per tool (the reference renderers' limits).
 priv const BASH_ROWS: u64 = 5
 priv const WRITE_ROWS: u64 = 10
+priv const EDIT_ROWS: u64 = 16
 priv const CLI_LINES: u64 = 12
 // As wide as the status glyph and the space after it.
 priv const GLYPH_ROOM: str = "  "
@@ -231,6 +232,20 @@ priv fn header(tool: ToolView, args: std.json.Value, style: CardStyle) -> Line {
     head
 }
 
+/// A call as the status row names it: the command, the tool and its file, or only the tool.
+pub fn call_in_short(tool: ToolView, home: str) -> str {
+    let name = safe_one(tool.name)
+    let args = std.json.Value.parse(tool.args) catch { std.json.Bad { .. } => return name }
+    match tool.name {
+        "bash" | "powershell" => {
+            let command = first_line(text_arg(args, "command"))
+            if command.is_empty() { name } else { command }
+        }
+        "read" | "write" | "edit" => "$name ${short_path(safe_one(text_arg(args, "path")), home)}",
+        _ => name,
+    }
+}
+
 priv fn first_line(text: str) -> str {
     let trimmed = text.trim()
     if trimmed.is_empty() { return "" }
@@ -290,7 +305,7 @@ priv fn result_rows(tool: ToolView, args: std.json.Value, style: CardStyle, widt
     let failed = tool.state == .Failed
     let output = safe(tool.output).trim()
     match tool.name {
-        "edit" => edit_rows(tool, output, width),
+        "edit" => edit_rows(tool, output, style, width),
         "write" => write_rows(args, output, failed, style, width),
         "read" => {
             if !style.expanded && !failed { return [] }
@@ -417,8 +432,8 @@ priv fn write_rows(args: std.json.Value, output: str, failed: bool, style: CardS
     out
 }
 
-priv fn edit_rows(tool: ToolView, output: str, width: u64) -> Vec<Line> {
+priv fn edit_rows(tool: ToolView, output: str, style: CardStyle, width: u64) -> Vec<Line> {
     if tool.state == .Failed { return wrap_all(plain_lines(output, .Error), width) }
     let details = std.json.Value.parse(tool.details) catch { std.json.Bad { .. } => return [] }
-    wrap_all(diff_lines(text_arg(details, "diff")), width)
+    head_rows(diff_lines(text_arg(details, "diff")), EDIT_ROWS, style, width)
 }

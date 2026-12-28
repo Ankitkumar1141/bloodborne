@@ -45,6 +45,49 @@ test "markdown draws headings, lists, quotes, code and tables" {
     assert text.contains("a   bb\n─   ──\n1   2 ")
 }
 
+priv const WIDE_TABLE: str = "| Package | What it holds | Notes |\n|---|---|---|\n| front | the terminal UI and the print modes | **13** |\n| agent | the loop | 9 |\n"
+
+test "a table wider than the screen wraps inside its cells" {
+    let rows = markdown(WIDE_TABLE, .Text, 0, 38)
+    assert plain(rows) == [
+        "Package   What it holds          Notes",
+        "───────   ────────────────────   ─────",
+        "front     the terminal UI and    13   ",
+        "          the print modes             ",
+        "",
+        "agent     the loop               9    ",
+    ]
+    // In a quote or a list there is less room.
+    for row in markdown("> - x\n>\n>   ${WIDE_TABLE.replace("\n", "\n>   ")}", .Text, 0, 38) { assert row.width() <= 38 }
+    // With room it is as wide as its text.
+    assert joined(markdown(WIDE_TABLE, .Text, 0, 80)).contains("front     the terminal UI and the print modes   13   \nagent ")
+}
+
+test "a table without room for columns becomes a list of its values" {
+    let rows = markdown(WIDE_TABLE, .Text, 0, 24)
+    assert plain(rows) == [
+        "Package: front", "What it holds: the terminal UI and the print modes", "Notes: 13", "",
+        "Package: agent", "What it holds: the loop", "Notes: 9",
+    ]
+    assert rows[0].spans[0].attr == BOLD
+    assert joined(markdown("| only headers | in this one |\n|---|---|\n", .Text, 0, 12)) == "only headers\nin this one"
+}
+
+test "columns share the room that narrow ones leave" {
+    assert fit_columns([5, 10], 20) == .Some([5, 10])
+    assert fit_columns([5, 100, 100], 36) == .Some([5, 16, 15])
+    assert fit_columns([5, 100, 100], 20) is .None && fit_columns([9], 0) is .None && fit_columns([], 0) == .Some([])
+}
+
+test "a long edit keeps its first rows until expanded" {
+    let diff: str = ""
+    for i in 1..41u64 { diff.push("+$i row$i\\n") }
+    let tool = done_tool("edit", "{\"path\":\"a.rs\"}", "ok", "{\"diff\":\"$diff\"}")
+    let short = joined(tool_card(tool, style(false)))
+    assert short.contains("row16") && !short.contains("row17") && short.contains("more lines · ctrl+o") && short.contains("+40 -0")
+    assert joined(tool_card(tool, style(true))).contains("row40")
+}
+
 test "inline styles become attributes" {
     let rows = markdown("*it* **b** ~~s~~", .Text)
     let attrs: Vec<u64> = []

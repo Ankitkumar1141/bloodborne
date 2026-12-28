@@ -1,0 +1,105 @@
+// The screen of /hotkeys: every key that does something, by where it does it, narrowed by typing.
+namespace front
+
+/// The open list of keys.
+pub struct HotkeysScreen {
+    pub query: Editor = Editor.new()
+    pub selected: u64 = 0
+    pub shown: Vec<KeyHelp> = []
+}
+
+priv const HOTKEY_ROWS: u64 = 24
+priv const HOTKEY_PAGE: u64 = 10
+
+/// Opens the list of keys.
+pub fn open_hotkeys(mut ui: Ui) {
+    let screen = HotkeysScreen {}
+    screen.refresh(ui)
+    ui.screen = .Some(.Hotkeys(screen))
+    ui.completion = .None
+}
+
+/// Applies a key. False closes the screen.
+pub fn HotkeysScreen.key(mut s: HotkeysScreen, ui: Ui, event: terminal.Event) -> bool {
+    if ui.keys.is(event, "tui.select.cancel") { return false }
+    if list_move(ui.keys, event, s.selected, s.shown.len(), HOTKEY_PAGE) is .Some(to) {
+        s.selected = to
+        return true
+    }
+    let before = s.query.text.clone()
+    let _ = field_key(mut s.query, ui.keys, event)
+    if s.query.text != before { s.refresh(ui) }
+    true
+}
+
+/// Pasted text narrows the list.
+pub fn HotkeysScreen.paste(mut s: HotkeysScreen, ui: Ui, text: str) {
+    field_paste(mut s.query, text)
+    s.refresh(ui)
+}
+
+// Every word that is typed has to be in the keys, in what they do or in where.
+priv fn HotkeysScreen.refresh(mut s: HotkeysScreen, ui: Ui) {
+    let words = std.text.split_whitespace(std.text.lower(s.query.text))
+    s.shown = []
+    s.selected = 0
+    for help in ui.keys.help(!ui.scrollback) {
+        let hay = std.text.lower("${help.keys} ${help.what} ${help.place}")
+        let found = true
+        for word in words { if !hay.contains(word) { found = false } }
+        if found { s.shown.push(help.clone()) }
+    }
+}
+
+/// The rows of the screen.
+pub fn HotkeysScreen.panel(s: HotkeysScreen, ui: Ui, width: u64, height: u64) -> Panel {
+    let airy = roomy(height)
+    let panel = Panel.titled(width, "Keyboard Shortcuts")
+    panel.space(airy)
+    panel.input(width, "› ", s.query)
+    panel.space(airy)
+    let foot = Panel {}
+    foot.space(airy)
+    foot.keys(width, [("↑↓", "navigate"), (ui.keys.label("tui.select.cancel"), "close")])
+    foot.close()
+    if s.shown.is_empty() {
+        panel.note(width, "No matching keys", .Muted)
+    } else {
+        let (rows, at) = s.rows(choice_width(width))
+        // The row that says where the selection is stays free.
+        let room = list_room(height, panel.rows.len() + foot.rows.len() + 1, HOTKEY_ROWS)
+        let (first, visible) = list_window(rows.len(), at, room)
+        for i in first..first + visible { panel.choice(rows[i]) }
+        if visible < rows.len() { panel.note(width, "${s.selected + 1} of ${s.shown.len()}", .Muted) }
+    }
+    for row in foot.rows { panel.rows.push(row.clone()) }
+    panel
+}
+
+// Every row of the list with the places as headings, and which of them is the selected one.
+priv fn HotkeysScreen.rows(s: HotkeysScreen, width: u64) -> (Vec<Line>, u64) {
+    let key_room: u64 = 0
+    for help in s.shown { key_room = std.num.max<u64>(key_room, cells(help.keys)) }
+    key_room = std.num.min<u64>(key_room, width / 2)
+    let rows: Vec<Line> = []
+    let at: u64 = 0
+    for i in 0..s.shown.len() {
+        let help = s.shown[i].clone()
+        if i == 0 || s.shown[i - 1].place != help.place {
+            let heading = Line {}
+            heading.add(clip(help.place, width), .Muted, BOLD)
+            rows.push(move heading)
+        }
+        let chosen = i == s.selected
+        if chosen { at = rows.len() }
+        let row = Line { bg: if chosen { .SelectedBg } else { .Plain } }
+        row.add(if chosen { "› " } else { "  " }, .Accent)
+        let keys = clip(help.keys, key_room)
+        row.add(keys, .Text, if chosen { BOLD } else { 0 })
+        row.add(" ".repeat(key_room - cells(keys) + 2), .Plain)
+        row.add(help.what, if chosen { .Text } else { .Muted })
+        row.clip_to(width)
+        rows.push(move row)
+    }
+    (rows, at)
+}

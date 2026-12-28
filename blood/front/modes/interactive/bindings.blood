@@ -163,12 +163,38 @@ pub fn Keybindings.label(keys: Keybindings, action: str) -> str {
     ""
 }
 
-/// Each bound action as its keys and description, for `/hotkeys`.
-pub fn Keybindings.listing(keys: Keybindings) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for entry in ACTIONS {
-        let label = keys.label(entry.0)
-        if !label.is_empty() { out.push((label, entry.2.clone())) }
+/// What the keys of one action do, and where.
+pub struct KeyHelp {
+    pub place: str
+    pub keys: str
+    pub what: str
+}
+
+priv const SCROLLING: str = "Scrolling and search"
+// In the order `/hotkeys` shows them.
+priv const PLACES: [str; 7] = ["General", "Editor", SCROLLING, "Lists", "In /resume", "In /tree", "In /scoped-models"]
+
+// The same chord can do something else in each place.
+priv fn place_of(action: str) -> str {
+    if action.starts_with("tui.altScreen.") { return SCROLLING }
+    if action.starts_with("tui.select.") { return "Lists" }
+    if action.starts_with("tui.") { return "Editor" }
+    if action.starts_with("app.tree.") { return "In /tree" }
+    if action.starts_with("app.models.") { return "In /scoped-models" }
+    if action.starts_with("app.session.") && action != "app.session.new" && action != "app.session.resume" { return "In /resume" }
+    "General"
+}
+
+/// Each bound action for `/hotkeys`, by place. Without `scrolls` the terminal scrolls, and the keys for that are left out.
+pub fn Keybindings.help(keys: Keybindings, scrolls: bool) -> Vec<KeyHelp> {
+    let out: Vec<KeyHelp> = []
+    for place in PLACES {
+        if place == SCROLLING && !scrolls { continue }
+        for entry in ACTIONS {
+            if place_of(entry.0) != place { continue }
+            let label = keys.label(entry.0)
+            if !label.is_empty() { out.push(KeyHelp { place: place.clone(), keys: label, what: entry.2.clone() }) }
+        }
     }
     out
 }

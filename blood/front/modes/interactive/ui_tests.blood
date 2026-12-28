@@ -129,8 +129,45 @@ test "ctrl+c clears, and twice quickly quits" {
     let ui = ready_ui()
     let _ = keys_in(mut ui, "draft")
     assert press(mut ui, ctrl("c"), 1000).is_empty() && ui.editor.is_empty()
-    assert press(mut ui, ctrl("c"), 2000).is_empty() && !ui.quit
-    assert sent(press(mut ui, ctrl("c"), 2200)) == ["quit"] && ui.quit
+    assert press(mut ui, ctrl("c"), 3000).is_empty() && !ui.quit
+    assert sent(press(mut ui, ctrl("c"), 4200)) == ["quit"] && ui.quit
+}
+
+test "ctrl+c keeps the draft for the up key and says how to quit" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let _ = ui.paste("long\n".repeat(20))
+    let _ = keys_in(mut ui, " and more")
+    let _ = press(mut ui, ctrl("c"), 1000)
+    assert ui.editor.is_empty()
+    assert joined(compose(mut ui, mut cache, 80, 24, 1100).rows).contains("ctrl+c again to quit · up for your draft")
+    // The hint goes when a second press no longer quits.
+    assert joined(compose(mut ui, mut cache, 80, 24, 2500).rows).contains("Ask anything") && ui.quit_left(2500) == 0
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 2600)
+    assert ui.editor.text.starts_with("long\nlong\n") && ui.editor.text.ends_with(" and more")
+    // Text written since the first press is not lost to the second one.
+    let _ = press(mut ui, ctrl("c"), 5000)
+    let _ = keys_in(mut ui, "new")
+    assert press(mut ui, ctrl("c"), 5200).is_empty() && !ui.quit
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 5300)
+    assert ui.editor.text == "new"
+}
+
+test "ctrl+c while an old prompt is shown keeps what was being written" {
+    let ui = ready_ui()
+    ui.editor.add_history("old")
+    let _ = keys_in(mut ui, "draft")
+    ui.editor.home()
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 0)
+    assert ui.editor.text == "old"
+    let _ = press(mut ui, ctrl("c"), 1000)
+    let _ = press(mut ui, code_key(terminal.KEY_UP, 0), 1100)
+    assert ui.editor.text == "draft"
+    let empty = ready_ui()
+    let _ = press(mut empty, ctrl("c"), 1000)
+    let cache = Transcript {}
+    let shown = joined(compose(mut empty, mut cache, 80, 24, 1100).rows)
+    assert shown.contains("ctrl+c again to quit") && !shown.contains("draft")
 }
 
 test "ctrl+d quits only on an empty editor" {
@@ -400,6 +437,54 @@ test "the working row counts from when the work was first shown" {
     assert joined(compose(mut ui, mut cache, 80, 24, 5_000).rows).contains("Working… 0s")
     let later = joined(compose(mut ui, mut cache, 80, 24, 70_000).rows)
     assert later.contains("Working… 1m 05s") && later.contains("esc interrupt")
+}
+
+priv fn running(id: str, name: str, args: str) -> wire.Event { .ToolStart(wire.ToolCall { id: id.clone(), name: name.clone(), args: args.clone() }) }
+
+test "the working row names what runs and counts its own time" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let _ = ui.event(.AgentStart)
+    let _ = ui.event(.MessageStart(.Assistant(wire.AssistantMessage { content: [], api: "a", provider: "p", model: "m" })))
+    let _ = ui.event(.MessageDelta(.Thinking { index: 0, text: "hm" }))
+    assert joined(compose(mut ui, mut cache, 80, 24, 0).rows).contains("Thinking… 0s")
+    let _ = ui.event(.MessageDelta(.Text { index: 1, text: "so" }))
+    assert joined(compose(mut ui, mut cache, 80, 24, 9_000).rows).contains("Working… 9s")
+    let _ = ui.event(running("a", "bash", "{\"command\":\"make \\u001b[2Jtest\\nmore\"}"))
+    let _ = compose(mut ui, mut cache, 80, 24, 10_000)
+    let one = compose(mut ui, mut cache, 80, 24, 15_000).rows
+    assert joined(one).contains("Running make test · 5s") && joined(one).contains("esc interrupt") && !hazard(one)
+    let _ = ui.event(running("b", "read", "{\"path\":\"/home/u/p/a.rs\"}"))
+    assert joined(compose(mut ui, mut cache, 80, 24, 16_000).rows).contains("Running 2 tools · 6s")
+    // What is left counts from its own start.
+    let _ = ui.event(.ToolEnd(wire.ToolResult { call_id: "a", tool: "bash", content: [] }))
+    assert joined(compose(mut ui, mut cache, 80, 24, 18_000).rows).contains("Running read ~/p/a.rs · 2s")
+}
+
+test "a long command leaves room for its time and the key that stops it" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let _ = ui.event(.AgentStart)
+    let _ = ui.event(running("a", "bash", "{\"command\":\"${"word ".repeat(40)}\"}"))
+    let shown = joined(compose(mut ui, mut cache, 60, 24, 0).rows)
+    assert shown.contains("… · 0s") && shown.contains("esc interrupt")
+    for width in 1..60u64 {
+        for row in status_rows(ui, width, 24, 0) { assert row.width() <= width }
+    }
+}
+
+test "a call that waits for a yes says so, and its time starts with the answer" {
+    let ui = ready_ui()
+    let cache = Transcript {}
+    let _ = ui.event(.AgentStart)
+    let _ = ui.event(running("a", "bash", "{\"command\":\"ls\"}"))
+    let _ = ui.event(.CallWaits { request_id: "r", call: wire.ToolCall { id: "a", name: "bash", args: "{\"command\":\"ls\"}" }, always: "" })
+    let asked = joined(compose(mut ui, mut cache, 80, 30, 1_000).rows)
+    assert asked.contains("◈ Waiting for your answer") && !asked.contains("Running") && !asked.contains("interrupt")
+    assert window_title(ui) == "Waiting for you: p - bloodborne"
+    let _ = ui.event(.CallAnswered { request_id: "r" })
+    assert joined(compose(mut ui, mut cache, 80, 30, 60_000).rows).contains("Running ls · 0s")
+    assert window_title(ui) == "Working: p - bloodborne"
 }
 
 test "the editor is a raised surface with a rail, and its placeholder leaves the cursor alone" {

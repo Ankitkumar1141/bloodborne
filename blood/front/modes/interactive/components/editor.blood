@@ -154,6 +154,16 @@ pub fn Editor.clear(mut editor: Editor) {
     editor.browsing = .None
 }
 
+/// Empties the editor and keeps what was written as the last prompt of the history. False if there was nothing to keep.
+pub fn Editor.set_aside(mut editor: Editor) -> bool {
+    // While an old prompt is shown, what was written waits in the draft.
+    if editor.browsing is .Some(_) { editor.text = editor.draft.clone() }
+    let written = editor.expanded().trim()
+    editor.add_history(written)
+    editor.clear()
+    !written.is_empty()
+}
+
 // The end of the unit that starts at `at`: a paste marker or one grapheme.
 priv fn next_at(editor: Editor, at: u64) -> u64 {
     if at >= editor.text.len() { return at }

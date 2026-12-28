@@ -45,7 +45,7 @@ pub fn slash_command(mut ui: Ui, text: str, mut effects: Vec<Effect>) -> bool {
             if path.is_empty() { ui.view.note("Usage: /import <path.jsonl>", true) } else { confirm_import(mut ui, path) }
         }
         "share" => effects.push(.Send(.Share)),
-        "hotkeys" => ui.view.note(hotkeys(ui.keys), false),
+        "hotkeys" => open_hotkeys(mut ui),
         "reload" => effects.push(.Send(.Reload)),
         "clone" => effects.push(.Send(.Clone)),
         "login" => {
@@ -158,16 +158,6 @@ priv fn session_report(status: wire.Status) -> str {
     let total = usage.total
     let context = status.context_tokens
     "Name: $name\nFile: $file\nID: $id\nTokens: input $input, output $output, cache read $read, cache write $write, total $total\nContext: $context tokens"
-}
-
-priv fn hotkeys(keys: Keybindings) -> str {
-    let out: str = "Keyboard shortcuts"
-    for entry in keys.listing() {
-        let label = entry.0.clone()
-        let description = entry.1.clone()
-        out.push("\n  $label: $description")
-    }
-    out
 }
 
 priv fn thinking_command(mut ui: Ui, argument: str, mut effects: Vec<Effect>) {
