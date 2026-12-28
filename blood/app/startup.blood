@@ -232,12 +232,13 @@ priv fn initial_model(a: Args, settings: agent.Settings, session: agent.Session,
     out
 }
 
-// The catalog as this run can use it: what `claude` answers for replaces the entries that need an API key.
+// The catalog as this run can use it: program-backed providers replace catalog entries of the same provider.
 priv fn known_models(all: Vec<wire.Model>, models: Vec<wire.Model>) -> Vec<wire.Model> {
     let out = models.filter(|m| m.api == wire.PROGRAM_API)
     if out.is_empty() { return all.clone() }
-    let provider = out[0].provider.clone()
-    for m in all { if m.provider != provider { out.push(m.clone()) } }
+    let providers: Set<str> = Set.new()
+    for m in out { providers.insert(m.provider.clone()) }
+    for m in all { if !providers.contains(m.provider) { out.push(m.clone()) } }
     out
 }
 
@@ -252,6 +253,8 @@ priv fn passed_over(settings: agent.Settings, models: Vec<wire.Model>, all: Vec<
         "this build does not know that model"
     } else if provider == "anthropic" {
         "it needs Anthropic's `claude` program, installed and signed in, or ANTHROPIC_API_KEY"
+    } else if provider == tools.ANTIGRAVITY_PROVIDER {
+        "it needs Google's `agy` program, installed and signed in"
     } else {
         "there is no credential for $provider (bloodborne auth login $provider)"
     }

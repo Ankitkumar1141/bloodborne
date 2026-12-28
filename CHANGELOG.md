@@ -7,6 +7,7 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 ### Added
 
 - On Hyprland, `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor or type into a window. Each call needs your approval, even in Build mode.
+- Antigravity models from an installed, signed-in `agy` appear in `/model` and use Bloodborne's tools, with its catalog read from the ACP session.
 - When you look at another window, a notification or the terminal bell says that a call waits for your answer, or that work of 10 seconds or more has ended. Turn it off with `terminal.notifications` in `/settings`.
 - After you quit, the shell shows the session's name and the command that resumes it.
 - In fullscreen mode, terminals that support it show in their tab or the taskbar that work is under way or waits for your answer.

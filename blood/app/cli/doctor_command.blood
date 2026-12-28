@@ -165,7 +165,15 @@ priv fn model_checks(a: Args, place: Place, setup: tools.Setup, settings: agent.
         .Err(e) => return ([Check { state: .Warn, text: "models: ${e.reason}" }], .None),
     }
     let claude_program = std.sys.which(tools.CLAUDE_PROGRAM, .BinaryOnly)
-    let models = provide { ai.Provider.Live(config.clone()), tools.Provider.Claude(setup, claude_program) } { wire.Provider.models() }
+    let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
+    let acp_settings = tools.resolve_acp_settings(settings.raw)
+    let models_store = std.path.join(place.agent_dir, "models-store.json")
+    let models = provide {
+        ai.Provider.Live(config.clone()),
+        tools.Provider.Claude(setup, claude_program),
+        tools.Provider.Antigravity(setup, agy_program),
+        tools.Provider.Acp(setup, acp_settings, models_store),
+    } { wire.Provider.models() }
     let out: Vec<Check> = []
     for text in notices { out.push(Check { state: .Warn, text: "models: $text" }) }
     out.push(models_check(models))

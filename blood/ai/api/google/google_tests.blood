@@ -66,6 +66,20 @@ test "gemini-helium counts as Gemini 4 though its id has no version" {
     assert uses_thinking_level("gemini-helium") && google_takes_ids("gemini-helium")
 }
 
+test "Google compat flags override model-id heuristics for thinkingConfig and requiresToolCallId" {
+    let custom = gemini("custom-gemini-next")
+    custom.compat = r#"{"thinkingConfig":"level","requiresToolCallId":true}"#
+    assert model_uses_thinking_level(custom) && model_takes_google_ids(custom)
+    let on = wire.Request { model: custom.clone(), system: "", messages: [user("a")], thinking: .High }
+    assert google_request(on, custom, Options {}).body.contains(r#""thinkingLevel":"HIGH""#)
+
+    let forced_budget = gemini("gemini-4-argon")
+    forced_budget.compat = r#"{"thinkingConfig":"budget","requiresToolCallId":false}"#
+    assert !model_uses_thinking_level(forced_budget) && !model_takes_google_ids(forced_budget)
+    let off_id = wire.Request { model: forced_budget.clone(), system: "", messages: [user("a")], thinking: .High }
+    assert google_request(off_id, forced_budget, Options {}).body.contains(r#""thinkingBudget":-1"#)
+}
+
 priv fn gem(json: str) -> str {
     "data: $json\r\n\r\n"
 }

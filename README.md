@@ -68,7 +68,7 @@ bloodborne attach http://127.0.0.1:4096 --token "$SECRET"
 
 - **Providers:** Nine wire APIs, from Anthropic and OpenAI to Gemini, Bedrock and Mistral, plus your own endpoints in `models.json`.
 - **Subscriptions:** Sign in with ChatGPT, SuperGrok, X Premium, Kimi Code, Meta Muse or OpenRouter, or use a plan's API key. See [which plans work](blood/README.md#using-a-subscription).
-- **Claude and other agents:** With Anthropic's `claude` installed and signed in, `/model` offers Claude on your plan. Any model can also hand a whole task to `claude`, `agy`, `copilot`, `gemini` or `codex`, which use their own sign-in and permissions.
+- **Claude and other agents:** With Anthropic's `claude` or Google's `agy` installed and signed in, `/model` offers Claude or Antigravity on your plan. Any model can also hand a whole task to `claude`, `agy`, `copilot`, `gemini` or `codex`, which use their own sign-in and permissions.
 - **Plan, Ask and Build modes:** Plan mode turns off `edit`, `write`, `bash`, hand-offs and, by default, MCP tools. Ask mode waits for your yes before them. `Tab` switches to Plan mode and back. Both are checks at run time, not a sandbox.
 - **Tools:** `read`, `write`, `edit` and `bash`, five Blood CLI tools in place of `grep`, `find` and `ls`, and `blood_scout`, which finds where a symbol is defined, called and tested.
 - **Hunt Mode:** `--tools +blood` lets the model make up to 32 tool calls in one small Blood program and read only the result.

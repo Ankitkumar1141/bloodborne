@@ -112,7 +112,7 @@ priv fn rewrite_id(id: str, rule: IdRule, model: wire.Model, source: wire.Assist
         .Anthropic => safe_id(id, 64),
         .Completions => completions_id(id, model),
         .Responses => responses_id(id, model, source),
-        .Google => if google_takes_ids(model.id) { safe_id(id, 64) } else { id.clone() },
+        .Google => if model_takes_google_ids(model) { safe_id(id, 64) } else { id.clone() },
     }
 }
 
@@ -168,6 +168,14 @@ priv fn id_part(part: str) -> str {
     let end = clean.len()
     while end > 0 && clean.byte(end - 1) == '_' { end -= 1 }
     clean[0..end].clone()
+}
+
+/// Whether Google takes tool call ids for `model`: `compat.requiresToolCallId`, else the model id.
+pub fn model_takes_google_ids(model: wire.Model) -> bool {
+    if settings(model.compat).get_view("requiresToolCallId") is .Some(v) {
+        if v.to_owned().as_bool() is .Some(yes) { return yes }
+    }
+    google_takes_ids(model.id)
 }
 
 /// Whether Google takes tool call ids for this model: Claude, gpt-oss and Gemini 3 up.

@@ -10,7 +10,9 @@ pub layer tools.Provider.Claude(setup: Setup, program: Option<str>): wire.Provid
     defer close_runs(move runs)
 
     fn stream(req: wire.Request, on: wire.Delta -> ()) -> wire.AssistantMessage {
-        if req.model.api == wire.PROGRAM_API && program is .Some(path) { return claude_chat(setup, path, runs, req, on) }
+        if req.model.api == wire.PROGRAM_API && req.model.provider == ANTHROPIC && program is .Some(path) {
+            return claude_chat(setup, path, runs, req, on)
+        }
         wire.Provider.stream(req, on)
     }
     fn models() -> Vec<wire.Model> {
@@ -25,9 +27,14 @@ pub layer tools.Provider.Claude(setup: Setup, program: Option<str>): wire.Provid
 priv const ANTHROPIC: str = "anthropic"
 
 // Other ids work too: `--model anthropic/<id>` passes them on as typed.
-priv const CLAUDE_MODELS: [(str, str); 5] = [
-    ("claude-opus-5-6", "Claude Opus 5.6"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-fable-5-2", "Claude Fable 5.2"),
-    ("claude-sonnet-5-6", "Claude Sonnet 5.6"), ("claude-haiku-5-5", "Claude Haiku 5.5"),
+priv const CLAUDE_MODELS: [(str, str); 12] = [
+    ("claude-opus-5-6", "Claude Opus 5.6"), ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-fable-5-2", "Claude Fable 5.2"), ("claude-fable-5-1", "Claude Fable 5.1"),
+    ("claude-fable-5", "Claude Fable 5"),
+    ("claude-sonnet-5-6", "Claude Sonnet 5.6"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ("claude-opus-5", "Claude Opus 5"), ("claude-opus-4-8", "Claude Opus 4.8"),
+    ("claude-opus-4-7", "Claude Opus 4.7"), ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
 ]
 
 priv fn claude_model(id: str, name: str) -> wire.Model {
@@ -38,6 +45,7 @@ priv fn claude_model(id: str, name: str) -> wire.Model {
         provider: ANTHROPIC,
         base_url: "",
         reasoning: true,
+        images: true,
         context_window: 1000000,
         max_tokens: 128000,
         thinking_map: r#"{"off":null,"minimal":null,"xhigh":"xhigh","max":"max"}"#,
@@ -158,7 +166,7 @@ priv struct Turn {
 priv fn last_turn(messages: Vec<wire.Message>) -> Option<Turn> {
     let found: Option<Turn> = .None
     for i in 0u64..messages.len() {
-        if messages[i] is .Assistant(m) && m.api == wire.PROGRAM_API && m.stop == .Stop && m.response_id is .Some(id) {
+        if messages[i] is .Assistant(m) && m.api == wire.PROGRAM_API && m.provider == ANTHROPIC && m.stop == .Stop && m.response_id is .Some(id) {
             found = .Some(Turn { at: i, conversation: id.clone() })
         }
     }

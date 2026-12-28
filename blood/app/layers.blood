@@ -6,7 +6,11 @@ pub fn provider_config(a: Args, place: Place, settings: agent.Settings, mut noti
     let env: Map<str, str> = Map.new()
     for (name, value) in std.sys.Env.vars() { env.insert(name.clone(), value.clone()) }
     let dir = catalog_dir()
-    let loaded = try ai.load_catalog(ai.CatalogFiles { data_dir: dir.clone(), models_json: std.path.join(place.agent_dir, "models.json") })
+    let loaded = try ai.load_catalog(ai.CatalogFiles {
+        data_dir: dir.clone(),
+        models_store: std.path.join(place.agent_dir, "models-store.json"),
+        models_json: std.path.join(place.agent_dir, "models.json"),
+    })
     let catalog = match move loaded {
         .Ok(c) => c,
         .Err(e) => {

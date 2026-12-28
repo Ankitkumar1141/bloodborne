@@ -54,7 +54,9 @@ pub fn rule_for(key: str) -> Option<Rule> {
         "modelThinkingLevels" => .Some(.LevelMap),
         "compaction.modelOverrides" => .Some(.OverrideMap),
         "compaction" | "branchSummary" | "retry" | "retry.provider" | "terminal" | "images" => .Some(.Group),
-        "thinkingBudgets" | "markdown" | "warnings" | "notices" | "codemode" => .Some(.Group),
+        "thinkingBudgets" | "markdown" | "warnings" | "notices" | "codemode" | "acp" => .Some(.Group),
+        "acp.autoApproveTools" | "acp.nativeTools" => .Some(.Switch),
+        "acp.handshakeTimeoutMs" => .Some(.Number { words: "", whole: false }),
         _ => word_rule(key),
     }
 }

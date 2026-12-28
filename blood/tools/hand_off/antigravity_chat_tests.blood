@@ -1,0 +1,255 @@
+// Conversations through a shell script that plays `agy` over ACP, MCP included.
+namespace tools
+
+// Records its arguments and requests, then answers the ACP session from the test's words in the prompt.
+const FAKE_AGY_CHAT: str = """
+#!/bin/sh
+printf '%s\\n' "$$@" > args
+echo $$$$ > pid
+: > requests
+: > rpc
+dir=
+while IFS= read -r line; do
+  printf '%s\\n' "$$line" >> requests
+  id=$$(printf '%s' "$$line" | sed -n 's/.*"id":\\([0-9][0-9]*\\).*/\\1/p')
+  case "$$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\\n' "$$id";;
+    *'"method":"session/new"'*)
+      dir=$$(printf '%s' "$$line" | sed -n 's/.*"sh","\\([^"]*\\)".*/\\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s-1","models":{"availableModels":[{"modelId":"gemini-4-neon-low","name":"Gemini Neon (Low)"},{"modelId":"gemini-4-neon-high","name":"Gemini Neon (High)"},{"modelId":"gemini-4-neon-xhigh","name":"Gemini Neon (XHigh)"}]},"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini Neon"}]}]}}\\n' "$$id";;
+    *'"method":"session/set_config_option"'*|*'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$$id";;
+    *'"method":"session/prompt"'*)
+      case "$$line" in
+        *'two calls'*)
+          exec 3> "$$dir/from"
+          exec 4< "$$dir/to"
+          printf '%s\\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}' >&3
+          read -r answer <&4; printf '%s\\n' "$$answer" >> rpc
+          printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' >&3
+          read -r answer <&4; printf '%s\\n' "$$answer" >> rpc
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Looking."}}}}\\n'
+          sleep 0.15
+          printf '%s\\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"t-1"}}}' >&3
+          printf '%s\\n' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"t-2"}}}' >&3
+          read -r answer <&4; printf '%s\\n' "$$answer" >> rpc
+          read -r answer <&4; printf '%s\\n' "$$answer" >> rpc
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It says 4417."}}}}\\n'
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":5,"cachedReadTokens":0,"cachedWriteTokens":0}}}\\n' "$$id";;
+        *wait*)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hm"}}}}\\n'
+          echo ready > ready
+          while :; do sleep 0.05; done;;
+        *error*)
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"model down"}}\\n' "$$id";;
+        *crash*)
+          echo 'sign in first' >&2
+          exit 1;;
+        *)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fine"}}}}\\n'
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":3}}}\\n' "$$id";;
+      esac;;
+  esac
+done
+"""
+
+priv fn install_agy(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } fails { std.sys.IoError } {
+    put("$dir/agy", FAKE_AGY_CHAT)?
+    let _ = bash_says(setup_in(dir), "chmod +x agy")
+}
+
+priv fn agy_spec(name: str, access: wire.Access) -> wire.ToolSpec { wire.ToolSpec { name: name.clone(), description: "", schema: "{}", access } }
+
+priv fn agy_model() -> wire.Model { acp_model("gemini-4-neon", "Gemini Neon", ["low", "high", "xhigh"]) }
+
+priv fn agy_user(text: str) -> wire.Message { .User { content: [.Text { text: text.clone() }], at_ms: 0 } }
+
+priv fn agy_request(messages: Vec<wire.Message>) -> wire.Request {
+    wire.Request {
+        model: agy_model(), system: "be brief", messages: messages.clone(),
+        tools: [agy_spec("read", .Read)], thinking: .High, session_id: "here",
+    }
+}
+
+priv fn agy_result(id: str, text: str) -> wire.Message {
+    .ToolResult(wire.ToolResult { call_id: id.clone(), tool: "read", content: [.Text { text: text.clone() }] })
+}
+
+priv fn agy_converse(req: wire.Request, mut heard: Vec<str>) -> wire.AssistantMessage needs { wire.Provider } {
+    wire.Provider.stream(req) { d =>
+        match d {
+            .Start => heard.push("start"),
+            .Text { index, text } => heard.push("$index text $text"),
+            .Thinking { index, text } => heard.push("$index thinking $text"),
+            .CallStart { index, id, name } => heard.push("$index call $id $name"),
+            .CallArgs { index, json } => heard.push("$index args $json"),
+            .BlockEnd { index } => heard.push("$index end"),
+        }
+    }
+}
+
+test "antigravity lists the models agy offers, with their thinking levels" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-models")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            let models = wire.Provider.models()
+            assert models.len() == 2
+            let found: Vec<wire.Model> = []
+            for m in models { if m.provider == ANTIGRAVITY_PROVIDER { found.push(m.clone()) } }
+            assert found.len() == 1 && found[0].id == "gemini-4-neon" && found[0].name == "Gemini Neon"
+            assert found[0].reasoning && found[0].images && found[0].context_window == ACP_CONTEXT_WINDOW
+            let levels = found[0].levels()
+            assert levels.len() == 3 && levels[0] == .Low && levels[1] == .High && levels[2] == .XHigh
+            assert contents("$dir/args") == "--no-server\nacp\n"
+            let requests = contents("$dir/requests").lines()
+            assert requests.len() == 2 && requests[0].contains("\"method\":\"initialize\"")
+            assert requests[1].contains("\"method\":\"session/new\"") && requests[1].contains("\"mcpServers\":[]")
+        }
+        // Without a catalog the built-in list is still offered.
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy")) } {
+            let models = wire.Provider.models()
+            assert models.len() == 1 + 8
+            let neon = models.filter(|m| m.provider == ANTIGRAVITY_PROVIDER && m.id == "gemini-4-neon")[0]
+            assert neon.reasoning && neon.levels().contains(wire.Thinking.XHigh)
+        }
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in("/tmp"), .None) } { assert wire.Provider.models().len() == 1 }
+    }
+}
+
+test "a conversation runs on agy, gives its tool calls to the session, and goes on with the results" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-chat")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            let heard: Vec<str> = []
+            let req = agy_request([agy_user("two calls")])
+            let asked = agy_converse(req, mut heard)
+            assert asked.stop == .ToolUse && asked.response_id is .None && asked.content.len() == 3
+            assert asked.content[0] is .Text { text, .. } && text == "Looking."
+            assert asked.content[1] is .Call(c) && c.id == "mcp-0" && c.name == "read" && c.args == "{\"path\":\"t-1\"}"
+            assert asked.content[2] is .Call(c) && c.id == "mcp-1" && c.name == "read" && c.args == "{\"path\":\"t-2\"}"
+            assert heard == ["start", "0 text Looking.", "0 end", "1 call mcp-0 read", "1 args {\"path\":\"t-1\"}", "1 end", "2 call mcp-1 read", "2 args {\"path\":\"t-2\"}", "2 end"]
+
+            let requests = contents("$dir/requests").lines()
+            assert requests.len() == 5
+            assert requests[0].contains("\"method\":\"initialize\"")
+            assert requests[1].contains("\"method\":\"session/new\"") && requests[1].contains("\"cwd\":")
+            assert requests[1].contains("\"mcpServers\":[{\"name\":\"blood\"") && requests[1].contains("\"forceAllToolsEager\":true")
+            assert requests[1].contains("\"systemPrompt\":{\"append\":\"be brief\"}")
+            assert requests[2].contains("\"method\":\"session/set_config_option\"") && requests[2].contains("\"configId\":\"model\"") && requests[2].contains("\"value\":\"gemini-4-neon\"")
+            assert requests[3].contains("\"configId\":\"thought_level\"") && requests[3].contains("\"value\":\"high\"")
+            assert requests[4].contains("\"method\":\"session/prompt\"") && requests[4].contains("\"text\":\"two calls\"")
+
+            let next = req.clone()
+            next.messages.push(.Assistant(asked))
+            next.messages.push(agy_result("mcp-1", "second"))
+            next.messages.push(.ToolResult(wire.ToolResult { call_id: "mcp-0".clone(), tool: "read", content: [.Text { text: "4417".clone() }, .Image { data: "QQ==".clone(), mime: "image/png".clone() }], is_error: true }))
+            next.messages.push(agy_user("hurry"))
+            heard.clear()
+            let second = agy_converse(next, mut heard)
+            assert second.stop == .Stop && second.response_id == .Some("s-1:1") && acp_blocks_text(second.content.clone()) == "It says 4417."
+            assert second.usage.input == 2 && second.usage.output == 5 && second.usage.total == 7
+            assert heard == ["start", "0 text It says 4417.", "0 end"]
+            let answers = contents("$dir/rpc").lines()
+            assert answers.len() == 4
+            assert answers[0].contains("\"protocolVersion\":\"2025-11-25\"") && answers[0].contains("\"listChanged\":true")
+            assert answers[1].contains("\"name\":\"read\"") && answers[1].contains("\"antigravity/alwaysLoad\":true")
+            assert answers[2].contains("\"text\":\"4417\"") && answers[2].contains("\"mimeType\":\"image/png\"")
+            assert answers[3].contains("\"text\":\"second\"") && answers[3].contains("while you were working") && answers[3].contains("hurry")
+            // A later message reuses the same session, updates thinking level when changed, and sends only the new text.
+            let later = next.clone()
+            later.thinking = .XHigh
+            later.messages.push(.Assistant(second.clone()))
+            later.messages.push(agy_user("next"))
+            heard.clear()
+            let third = agy_converse(later, mut heard)
+            assert third.stop == .Stop && third.response_id == .Some("s-1:2") && acp_blocks_text(third.content.clone()) == "fine"
+            let more = contents("$dir/requests").lines()
+            assert more.len() == 7 && more[5].contains("\"configId\":\"thought_level\"") && more[5].contains("\"value\":\"xhigh\"")
+            assert more[6].contains("\"method\":\"session/prompt\"") && more[6].contains("\"text\":\"next\"") && !more[6].contains("two calls")
+        }
+    }
+}
+
+test "a custom agy model id is set through session/set_model" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-custom")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            let heard: Vec<str> = []
+            let req = agy_request([agy_user("plain")])
+            req.model.id = "gemini-4-neon-high".clone()
+            req.model.name = "gemini-4-neon-high".clone()
+            assert acp_blocks_text(agy_converse(req, mut heard).content) == "fine"
+            let requests = contents("$dir/requests").lines()
+            assert requests.len() == 4 && requests[2].contains("\"method\":\"session/set_model\"") && requests[2].contains("\"modelId\":\"gemini-4-neon-high\"")
+        }
+    }
+}
+
+test "antigravity failures say why, and a missing program is not a sign-in problem" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-bad")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        let heard: Vec<str> = []
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            let refused = agy_converse(agy_request([agy_user("error")]), mut heard)
+            assert refused.stop == .Error && refused.error is .Some(why) && why.starts_with("antigravity: model down") && why.contains("agy login")
+            let crashed = agy_converse(agy_request([agy_user("crash")]), mut heard)
+            assert crashed.stop == .Error && crashed.error is .Some(why) && why.starts_with("antigravity: ") && why.contains("agy login")
+        }
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy")) } {
+            let missing = agy_converse(agy_request([agy_user("x")]), mut heard)
+            assert missing.stop == .Error && missing.error is .Some(why) && !why.contains("agy login")
+        }
+    }
+}
+
+test "a summary gets no tools, and an abort stops agy" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-stop")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        provide { wire.Abort.Never } {
+            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+                let heard: Vec<str> = []
+                let req = agy_request([agy_user("plain")])
+                req.tools = []
+                assert acp_blocks_text(agy_converse(req, mut heard).content) == "fine"
+                let requests = contents("$dir/requests").lines()
+                assert requests.len() == 5 && requests[1].contains("\"systemPrompt\":{\"append\":\"be brief\"}") && requests[2].contains("\"configId\":\"model\"") && requests[3].contains("\"configId\":\"thought_level\"") && requests[4].contains("\"method\":\"session/prompt\"")
+            }
+        }
+        provide { AcpStopOnce("$dir/ready") } {
+            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+                let heard: Vec<str> = []
+                let stopped = agy_converse(agy_request([agy_user("wait")]), mut heard)
+                assert stopped.stop == .Aborted && stopped.response_id is .None && acp_blocks_text(stopped.content) == "Hm"
+            }
+        }
+        provide { wire.Abort.Never } {
+            assert bash_says(setup_in("/tmp"), "kill -0 $(cat $dir/pid) 2>/dev/null && echo there || echo gone").starts_with("gone")
+        }
+    }
+}
+
+// Stops the work as soon as `path` exists.
+priv layer AcpStopOnce(path: str): wire.Abort needs { std.sys.Fs } {
+    fn requested() -> bool { std.sys.Fs.exists(path) ?? false }
+}
+
+priv layer AgyKeys(provider: str): wire.Provider {
+    fn stream(req: wire.Request, on: wire.Delta -> ()) -> wire.AssistantMessage { wire.AssistantMessage { api: "key", provider: "", model: "" } }
+    fn models() -> Vec<wire.Model> { [wire.Model { id: "m", name: "M", api: "key", provider: provider.clone(), base_url: "" }] }
+}

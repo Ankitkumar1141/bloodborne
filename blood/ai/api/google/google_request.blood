@@ -51,7 +51,7 @@ priv fn google_body(req: wire.Request, model: wire.Model, opts: Options) -> str 
 
 priv fn google_turns(req: wire.Request, model: wire.Model) -> Vec<Turn2> {
     let out: Vec<Turn2> = []
-    let ids = google_takes_ids(model.id)
+    let ids = model_takes_google_ids(model)
     for m in transform_messages(req.messages, model, .Google) {
         match m {
             .System { .. } => {}
@@ -280,6 +280,13 @@ priv fn put_generation(mut w: std.json.Writer, req: wire.Request, model: wire.Mo
     w.end_object()
 }
 
+/// Whether `model` takes a named `thinkingLevel` rather than a token budget: `compat.thinkingConfig`, else the model id.
+pub fn model_uses_thinking_level(model: wire.Model) -> bool {
+    let format = word(settings(model.compat), "thinkingConfig", "")
+    if !format.is_empty() { return format == "level" }
+    uses_thinking_level(model.id)
+}
+
 /// Whether the model takes a named `thinkingLevel` rather than a token budget.
 pub fn uses_thinking_level(model_id: str) -> bool {
     let id = lower(model_id)
@@ -328,7 +335,7 @@ priv fn upper(name: str) -> str {
 
 priv fn google_thinking(model: wire.Model, level: wire.Thinking) -> str {
     if !model.reasoning { return "" }
-    let by_level = uses_thinking_level(model.id)
+    let by_level = model_uses_thinking_level(model)
     if level == .Off {
         // Models that cannot stop thinking get their lowest level instead.
         let lowest = clamp_level(model, .Off)

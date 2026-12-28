@@ -16,11 +16,13 @@ priv const RELIST_LIMIT_NS: u64 = 2000000000
 // `claude` writes longer results to a file, which its tools here could not read. It accepts no higher limit.
 priv const LONGEST_RESULT: u64 = 500000
 
-/// A tool call `claude` waits for.
+/// A tool call the agent waits for.
 pub struct AskedCall {
     /// The id of its request, as JSON.
     request: str
     call_id: str
+    name: str = ""
+    args: str = "{}"
 }
 
 /// The tools as `claude` sees them, while it runs.
@@ -31,6 +33,7 @@ pub struct Bridge {
     dir: str
     specs: Vec<wire.ToolSpec>
     asked: Vec<AskedCall> = []
+    next_call: u64 = 0
     /// Results that `claude` has not asked for yet, by call id.
     results: Map<str, str> = Map.new()
     /// Until when results wait for `claude` to read the changed tool list; 0 when it knows the list.
@@ -84,6 +87,8 @@ pub fn Bridge.close(move b: Bridge) needs { std.sys.Process, std.sys.Fs } {
     discard_tree(dir)
 }
 
+priv fn json_str(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+
 priv fn server_config(dir: str) -> str {
     let w = std.json.Writer.new()
     w.object() { mut w =>
@@ -96,6 +101,15 @@ priv fn server_config(dir: str) -> str {
     }
     w.finish()
 }
+
+/// The MCP server entry for an ACP `session/new`, which connects to this bridge's pipes.
+pub fn Bridge.acp_server_json(b: Bridge) -> str {
+    let args: Vec<str> = [json_str("-c"), json_str(SERVER_SCRIPT), json_str("sh"), json_str(b.dir)]
+    "{\"name\":${json_str(BRIDGE_NAME)},\"command\":\"/bin/sh\",\"args\":[${std.text.join(args, ",")}],\"env\":[]}"
+}
+
+/// The calls that have not been answered yet.
+pub fn Bridge.pending(b: Bridge) -> Vec<AskedCall> { b.asked.clone() }
 
 /// Offers `specs` from now on.
 pub fn Bridge.offer(mut b: Bridge, specs: Vec<wire.ToolSpec>) needs { std.sys.Clock } {
@@ -151,7 +165,15 @@ priv fn Bridge.hear(mut b: Bridge, line: str) {
             b.relist_until = 0
             b.reply(request, tool_list(b.specs))
         }
-        "tools/call" => b.asked.push(AskedCall { request, call_id: str_arg(params.get("_meta") ?? .Null, "claudecode/toolUseId") }),
+        "tools/call" => {
+            let meta = params.get("_meta") ?? .Null
+            let meta_id = str_arg(meta, "claudecode/toolUseId")
+            let call_id = if meta_id.is_empty() { "mcp-${b.next_call}" } else { meta_id }
+            b.next_call += 1
+            let given = params.get("arguments") ?? .Null
+            let args = if given.is_object() { given.encode() } else { "{}".clone() }
+            b.asked.push(AskedCall { request, call_id, name: str_arg(params, "name"), args })
+        }
         // An answer to something else is no request.
         "" => {}
         method => b.send("{\"jsonrpc\":\"2.0\",\"id\":$request,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"),
@@ -194,6 +216,7 @@ priv fn tool_list(specs: Vec<wire.ToolSpec>) -> str {
                     w.field_object("_meta") { mut w =>
                         w.field_u64("anthropic/maxResultSizeChars", LONGEST_RESULT)
                         w.field_bool("anthropic/alwaysLoad", true)
+                        w.field_bool("antigravity/alwaysLoad", true)
                     }
                 }
             }

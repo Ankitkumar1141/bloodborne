@@ -71,7 +71,8 @@ priv fn setup_for(config: ProviderConfig, provider: str) -> ProviderSetup {
     found.to_owned()
 }
 
-priv fn is_ported(api: str) -> bool {
+/// Whether `api` is implemented by this build.
+pub fn is_ported(api: str) -> bool {
     for known in PORTED_APIS {
         if known == api { return true }
     }

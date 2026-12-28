@@ -131,3 +131,46 @@ test "scope patterns take globs and warn about misses" {
     assert resolve_scope(["nothing", "a/none*"], c.models()).warnings == ["No models match these patterns: nothing, a/none*"]
     assert glob_matches("*sonnet*", "claude-sonnet-5") && !glob_matches("*sonnet*", "a/sonnet") && glob_matches("a/[s]*", "a/sonnet")
 }
+
+test "models-store.json refreshes newer providers and stays under models.json" {
+    provide { std.sys.MemFs } {
+        data_dir("/ai", r#"{"providers":{"anthropic":{"modelOverrides":{"claude-fresh":{"name":"Mine"}}}}}"#)?
+        std.sys.Fs.write("/ai/data/.manifest.json", std.bytes.of_str(r#"{"generatedAt":"2026-01-02T00:00:00.000Z"}"#))?
+        std.sys.Fs.write("/ai/models-store.json", std.bytes.of_str(r#"{
+          "anthropic": {
+            "checkedAt": 1767398400000,
+            "models": [
+              {"id": "claude-fresh", "name": "Fresh", "api": "anthropic-messages", "provider": "anthropic", "baseUrl": "https://anthropic.example", "reasoning": true, "input": ["text"], "contextWindow": 200000, "maxTokens": 64000},
+              {"id": "unported", "name": "Skip", "api": "typesafe-system-one", "provider": "anthropic", "baseUrl": "https://anthropic.example"}
+            ]
+          },
+          "openrouter": {
+            "checkedAt": 1767225600000,
+            "models": [
+              {"id": "too-old", "name": "Too Old", "api": "openai-completions", "provider": "openrouter", "baseUrl": "https://gateway.example/v1"}
+            ]
+          },
+          "acp": {
+            "checkedAt": 1767398400000,
+            "models": [
+              {"id": "kiro", "name": "Kiro", "api": "acp", "provider": "acp", "baseUrl": "stdio://kiro"}
+            ]
+          },
+          "google-ai-ultra": {
+            "checkedAt": 1767398400000,
+            "models": [
+              {"id": "nope", "name": "Nope", "api": "google-generative-ai", "provider": "google-ai-ultra", "baseUrl": "https://nowhere.example"}
+            ]
+          }
+        }"#))?
+        let c = load_catalog(CatalogFiles { data_dir: .Some("/ai/data"), models_store: "/ai/models-store.json", models_json: "/ai/models.json" })?
+        assert c.error.is_empty()
+        assert ids(c) == "anthropic/claude-fresh openrouter/vendor/claude-test-4"
+        assert c.entries[0].model.name == "Mine"
+
+        // Malformed store is ignored without failing the catalog.
+        std.sys.Fs.write("/ai/models-store.json", std.bytes.of_str("{broken"))?
+        let fallback = load_catalog(CatalogFiles { data_dir: .Some("/ai/data"), models_store: "/ai/models-store.json", models_json: "" })?
+        assert fallback.error.is_empty() && ids(fallback) == "anthropic/claude-test-4 anthropic/claude-test-4-20250101 openrouter/vendor/claude-test-4"
+    }
+}

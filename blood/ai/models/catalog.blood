@@ -35,13 +35,17 @@ const SKIPPED_PROVIDERS: [str; 2] = ["google-ai-ultra", "github-copilot"]
 pub struct CatalogFiles {
     /// A folder of model data to use instead of the data in the program.
     pub data_dir: Option<str> = .None,
+    /// Dynamically refreshed provider catalogs (`models-store.json`), which may be absent.
+    pub models_store: str = "",
     /// The user's models.json, which may be absent.
     pub models_json: str = "",
 }
 
-/// Loads the model data, then applies models.json. A broken models.json is reported in `error` and ignored.
+/// Loads the model data, overlays newer entries from models-store.json, then applies models.json.
+/// A broken models.json is reported in `error` and ignored.
 pub fn load_catalog(files: CatalogFiles) -> Catalog needs { std.sys.Fs } fails { BadData } {
-    let data = if files.data_dir is .Some(dir) { canonical(data_from(dir)?) } else { unpack_catalog(PACKED_CATALOG)? }
+    let base = if files.data_dir is .Some(dir) { canonical(data_from(dir)?) } else { unpack_catalog(PACKED_CATALOG)? }
+    let data = with_models_store(base, files.models_store)
     let config = read_models_json(files.models_json)
     let error = config.error.clone()
     if error.is_empty() {
@@ -61,6 +65,91 @@ priv fn canonical(data: ModelData) -> ModelData {
     let out = ModelData { generated_ms: data.generated_ms }
     for f in data.files { out.files.push(ModelFile { provider: f.provider.clone(), json: marked_json(settings(f.json)) }) }
     out
+}
+
+// Replaces provider files with newer refreshed entries from `models-store.json`. Missing or broken files are ignored.
+priv fn with_models_store(data: ModelData, path: str) -> ModelData needs { std.sys.Fs } {
+    let overrides = read_models_store(path, data.generated_ms)
+    if overrides.is_empty() { return data.clone() }
+    let seen: Set<str> = Set.new()
+    let out = ModelData { generated_ms: data.generated_ms }
+    for f in data.files {
+        if overrides.get_view(f.provider) is .Some(json) {
+            out.files.push(ModelFile { provider: f.provider.clone(), json: json.to_owned() })
+            seen.insert(f.provider.clone())
+        } else {
+            out.files.push(f.clone())
+        }
+    }
+    let extra: Vec<str> = []
+    for (provider, _) in overrides.entries() {
+        if !seen.contains(provider) { extra.push(provider.clone()) }
+    }
+    extra.sort()
+    for provider in extra {
+        if overrides.get_view(provider) is .Some(json) {
+            out.files.push(ModelFile { provider: provider.clone(), json: json.to_owned() })
+        }
+    }
+    out
+}
+
+priv fn read_models_store(path: str, generated_ms: Option<i64>) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    if path.is_empty() { return out }
+    let read = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return out }
+    let parsed = try std.json.Value.parse(std.text.from_utf8_lossy(bytes))
+    let .Ok(root) = parsed else { return out }
+    if !root.is_object() { return out }
+    for (provider, entry) in members(root) {
+        if skipped_provider(provider) || !entry.is_object() { continue }
+        if generated_ms is .Some(gen) && store_checked_at(entry) <= gen { continue }
+        if store_provider_json(provider, child(entry, "models")) is .Some(json) {
+            out.insert(provider.clone(), json)
+        }
+    }
+    out
+}
+
+priv fn store_checked_at(entry: std.json.Value) -> i64 {
+    let value = child(entry, "checkedAt")
+    if value.as_i64() is .Some(whole) { return whole }
+    std.f64.min(value.as_f64() ?? 0.0, 9.0e15).to_i64()
+}
+
+// Groups a provider's ported chat models from `models-store.json` into the marked JSON shape `add_data_file` reads.
+priv fn store_provider_json(provider: str, list: std.json.Value) -> Option<str> {
+    if !list.is_array() || list.len() == 0 { return .None }
+    let by_api: Map<str, Vec<(str, std.json.Value)>> = Map.new()
+    let apis: Vec<str> = []
+    for i in 0..list.len() {
+        let .Some(found) = list.at_view(i) else { continue }
+        let raw = found.to_owned()
+        if !raw.is_object() { continue }
+        let id = word(raw, "id", "")
+        let api = word(raw, "api", "")
+        if id.is_empty() || !is_ported(api) { continue }
+        let model = with_key(raw, "provider", .Str { value: provider.clone() })
+        if by_api.get_view(api) is .Some(existing) {
+            let next = existing.to_owned()
+            next.push(("chat:$id", model))
+            by_api.insert(api.clone(), next)
+        } else {
+            apis.push(api.clone())
+            by_api.insert(api.clone(), [("chat:$id", model)])
+        }
+    }
+    if apis.is_empty() { return .None }
+    let file = std.json.object()
+    for api in apis {
+        let group = std.json.object()
+        if by_api.get_view(api) is .Some(entries) {
+            for (key, model) in entries.to_owned() { group.push(key, model) }
+        }
+        file.push(api, group.finish())
+    }
+    .Some(marked_json(file.finish()))
 }
 
 // Takes canonical data. The models of `data` in their order, changed by `providers`, then the ones that `providers`

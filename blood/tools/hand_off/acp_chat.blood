@@ -1,0 +1,710 @@
+// Runs ACP agents declared under `acp.agents` in settings.json (such as `kiro-cli`), exposing them as `acp/<id>`
+// and `acp/<id>/<model>` models. Speaks ACP v1 over stdio JSON-RPC; when `piTools` is not `"off"`, Bloodborne's tools
+// are offered through a `Bridge` and executed in the agent loop.
+namespace tools
+
+pub const ACP_PROVIDER: str = "acp"
+
+priv const ACP_DEFAULT_CONTEXT: u64 = 128000
+priv const ACP_DEFAULT_MAX_TOKENS: u64 = 16384
+
+/// One agent entry under `acp.agents` in settings.json.
+pub struct AcpAgent {
+    pub id: str
+    pub name: str
+    pub command: str
+    pub args: Vec<str> = []
+    pub env: Vec<(str, str)> = []
+    pub auth_method: str = ""
+    /// `"off"`, `"both"` or `"pi"`.
+    pub pi_tools: str = "both"
+    /// `"off"`, `"prompt"` or `"session"`.
+    pub system_prompt: str = "prompt"
+}
+
+/// The `acp` section of settings.json.
+pub struct AcpSettings {
+    pub agents: Vec<AcpAgent> = []
+    pub auto_approve: bool = true
+}
+
+/// Parses the `acp` section from raw settings.json text. Missing or malformed entries are ignored.
+pub fn parse_acp_settings(raw: str) -> AcpSettings {
+    let out = AcpSettings {}
+    let parsed = try std.json.Value.parse(raw)
+    let .Ok(root) = parsed else { return out }
+    let acp = root.get("acp") ?? .Null
+    if !acp.is_object() { return out }
+    if acp.get_view("autoApproveTools") is .Some(v) {
+        if v.to_owned().as_bool() is .Some(flag) { out.auto_approve = flag }
+    }
+    let agents = acp.get("agents") ?? .Null
+    let std.json.Value.Object { keys, values } = agents else { return out }
+    for i in 0u64..keys.len() {
+        let id = keys[i].clone()
+        let raw_agent = values[i].clone()
+        if id.is_empty() || !raw_agent.is_object() { continue }
+        let command = str_arg(raw_agent, "command")
+        if command.is_empty() { continue }
+        let name = str_arg(raw_agent, "name")
+        let pi_tools = str_arg(raw_agent, "piTools")
+        if pi_tools != "off" && pi_tools != "both" && pi_tools != "pi" { pi_tools = "both" }
+        let system_prompt = str_arg(raw_agent, "systemPrompt")
+        if system_prompt != "off" && system_prompt != "prompt" && system_prompt != "session" { system_prompt = "prompt" }
+        out.agents.push(AcpAgent {
+            id: id.clone(),
+            name: if name.is_empty() { id.clone() } else { name },
+            command,
+            args: json_str_list(raw_agent.get("args") ?? .Null),
+            env: json_str_pairs(raw_agent.get("env") ?? .Null),
+            auth_method: str_arg(raw_agent, "authMethod"),
+            pi_tools,
+            system_prompt,
+        })
+    }
+    out
+}
+
+/// Resolves each configured agent's executable path and drops agents whose command is not installed.
+pub fn resolve_acp_settings(raw: str) -> AcpSettings needs { std.sys.Env, std.sys.Fs } {
+    let parsed = parse_acp_settings(raw)
+    let out = AcpSettings { auto_approve: parsed.auto_approve }
+    for agent in parsed.agents {
+        let .Some(path) = std.sys.which(agent.command, .BinaryOnly) else { continue }
+        let ready = agent.clone()
+        ready.command = path
+        out.agents.push(ready)
+    }
+    out
+}
+
+priv fn json_str_list(value: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let .List { items } = value else { return out }
+    for i in 0u64..items.len() {
+        if items[i].as_str() is .Some(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn json_str_pairs(value: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let std.json.Value.Object { keys, values } = value else { return out }
+    for i in 0u64..keys.len() {
+        if values[i].as_str() is .Some(s) { out.push((keys[i].clone(), s.clone())) }
+    }
+    out
+}
+
+/// Adds configured ACP agents (`acp/<id>` and any cached sub-models from `models-store.json`) to a provider.
+pub layer tools.Provider.Acp(setup: Setup, settings: AcpSettings, models_store: str): wire.Provider
+    needs { wire.Provider, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, wire.Abort } {
+    let runs: std.sync.Mutex<GenericAcpRuns> = std.sync.Mutex.new(GenericAcpRuns {})
+    defer close_generic_acp_runs(move runs)
+    let catalog: std.sync.Mutex<Option<Vec<wire.Model>>> = std.sync.Mutex.new(.None)
+
+    fn stream(req: wire.Request, on: wire.Delta -> ()) -> wire.AssistantMessage {
+        if req.model.api == wire.PROGRAM_API && req.model.provider == ACP_PROVIDER {
+            return generic_acp_chat(setup, settings, runs, req, on)
+        }
+        wire.Provider.stream(req, on)
+    }
+    fn models() -> Vec<wire.Model> {
+        let out = wire.Provider.models()
+        if settings.agents.is_empty() { return out }
+        for m in generic_acp_models(settings, models_store, catalog) { out.push(m.clone()) }
+        out
+    }
+}
+
+priv fn generic_acp_models(
+    settings: AcpSettings,
+    models_store: str,
+    cache: std.sync.Mutex<Option<Vec<wire.Model>>>,
+) -> Vec<wire.Model> needs { std.sys.Fs } {
+    let held = std.sync.Mutex.with(cache) { c => c.clone() }
+    if held is .Some(list) { return list.clone() }
+    let found = load_generic_acp_models(settings, models_store)
+    std.sync.Mutex.with(cache) { mut c => c = .Some(found.clone()) }
+    found.clone()
+}
+
+priv fn load_generic_acp_models(settings: AcpSettings, models_store: str) -> Vec<wire.Model>
+    needs { std.sys.Fs } {
+    let stored = read_stored_acp_models(models_store)
+    let out: Vec<wire.Model> = []
+    for agent in settings.agents {
+        let prefix = "${agent.id}/"
+        let matched = 0u64
+        for m in stored {
+            if m.id == agent.id || m.id.starts_with(prefix) {
+                out.push(m.clone())
+                matched += 1
+            }
+        }
+        if matched == 0 {
+            out.push(wire.Model {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                api: wire.PROGRAM_API,
+                provider: ACP_PROVIDER,
+                base_url: "stdio://${agent.id}",
+                reasoning: false,
+                images: true,
+                context_window: ACP_DEFAULT_CONTEXT,
+                max_tokens: ACP_DEFAULT_MAX_TOKENS,
+            })
+        }
+    }
+    out
+}
+
+priv fn read_stored_acp_models(path: str) -> Vec<wire.Model> needs { std.sys.Fs } {
+    let out: Vec<wire.Model> = []
+    if path.is_empty() { return out }
+    let read = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return out }
+    let parsed = try std.json.Value.parse(std.text.from_utf8_lossy(bytes))
+    let .Ok(root) = parsed else { return out }
+    let list = (root.get(ACP_PROVIDER) ?? .Null).get("models") ?? .Null
+    let .List { items } = list else { return out }
+    for i in 0u64..items.len() {
+        let raw = items[i].clone()
+        if !raw.is_object() { continue }
+        let id = str_arg(raw, "id")
+        if id.is_empty() { continue }
+        let name = str_arg(raw, "name")
+        let reasoning = if raw.get_view("reasoning") is .Some(v) { v.to_owned().as_bool() ?? false } else { false }
+        let images = acp_input_has_image(raw.get("input") ?? .Null)
+        let ctx = (num_arg(raw, "contextWindow") ?? ACP_DEFAULT_CONTEXT.to_f64()).to_u64()
+        let max_tok = (num_arg(raw, "maxTokens") ?? ACP_DEFAULT_MAX_TOKENS.to_f64()).to_u64()
+        let tmap = raw.get("thinkingLevelMap") ?? .Null
+        out.push(wire.Model {
+            id: id.clone(),
+            name: if name.is_empty() { id.clone() } else { name },
+            api: wire.PROGRAM_API,
+            provider: ACP_PROVIDER,
+            base_url: str_arg(raw, "baseUrl"),
+            reasoning,
+            images,
+            context_window: if ctx == 0 { ACP_DEFAULT_CONTEXT } else { ctx },
+            max_tokens: if max_tok == 0 { ACP_DEFAULT_MAX_TOKENS } else { max_tok },
+            thinking_map: if tmap.is_object() { tmap.encode() } else { "{}".clone() },
+        })
+    }
+    out
+}
+
+priv fn acp_input_has_image(value: std.json.Value) -> bool {
+    let .List { items } = value else { return true }
+    for i in 0u64..items.len() {
+        if items[i].as_str() == .Some("image") { return true }
+    }
+    false
+}
+
+// --- Conversations ---
+
+pub struct GenericAcpRuns {
+    active: Vec<GenericAcpRun> = []
+}
+
+priv struct GenericAcpRun {
+    child: std.sys.IoChild
+    pipes: Pipes
+    /// Empty when `piTools == "off"` or there are no tools; otherwise holds the single MCP bridge.
+    bridges: Vec<Bridge> = []
+    session: str
+    agent_id: str
+    agent_name: str
+    model_id: str
+    acp_session: str = ""
+    thought_config_id: str = ""
+    thought_level: str = ""
+    auto_approve: bool = true
+    seen: u64 = 0
+    awaited: Vec<str> = []
+    last_reply: str = ""
+    turn: u64 = 0
+    next_id: u64 = 1
+    prompt_id: u64 = 0
+}
+
+priv fn close_generic_acp_runs(move runs: std.sync.Mutex<GenericAcpRuns>) needs { std.sys.Process, std.sys.Fs } {
+    let GenericAcpRuns { active } = std.sync.Mutex.into_inner(move runs)
+    for run in move active { run.close(false) }
+}
+
+priv fn GenericAcpRun.close(move run: GenericAcpRun, answered: bool) needs { std.sys.Process, std.sys.Fs } {
+    let GenericAcpRun { child, bridges, .. } = move run
+    if answered { end_agent(move child, false) } else { std.sys.IoChild.abort(move child) }
+    for b in move bridges { b.close() }
+}
+
+priv fn resolve_acp_agent(settings: AcpSettings, model_id: str) -> Option<(AcpAgent, Option<str>)> {
+    for agent in settings.agents {
+        if model_id == agent.id { return .Some((agent.clone(), .None)) }
+        let prefix = "${agent.id}/"
+        if model_id.starts_with(prefix) && model_id.len() > prefix.len() {
+            return .Some((agent.clone(), .Some(model_id[prefix.len()..].clone())))
+        }
+    }
+    .None
+}
+
+priv fn generic_acp_chat(
+    setup: Setup,
+    settings: AcpSettings,
+    runs: std.sync.Mutex<GenericAcpRuns>,
+    req: wire.Request,
+    on: wire.Delta -> (),
+) -> wire.AssistantMessage
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, wire.Abort } {
+    on(.Start)
+    let reply = AcpReply {}
+    let .Some((agent, sub_model)) = resolve_acp_agent(settings, req.model.id) else {
+        reply.error = "unknown ACP agent for model ${req.model.id}"
+        return generic_acp_message(reply, "acp", req.model.clone(), (std.sys.Clock.wall().ns / 1000000).to_u64())
+    }
+    let waiting = take_generic_acp_runs(runs, req)
+    let fresh = waiting.is_empty()
+    for run in move waiting {
+        let going = move run
+        if !going.awaited.is_empty() {
+            going.bring(req)
+            generic_acp_follow(move going, runs, req, mut reply, on)
+        } else {
+            if !going.bridges.is_empty() { going.bridges[0].offer(req.tools) }
+            if req.model.reasoning && !going.thought_config_id.is_empty() {
+                let wanted = acp_level_value(req.model, req.model.nearest_level(req.thinking))
+                if wanted != going.thought_level {
+                    let params = "{\"sessionId\":${acp_json_str(going.acp_session)},\"configId\":${acp_json_str(going.thought_config_id)},\"value\":${acp_json_str(wanted)}}"
+                    match generic_acp_call(mut going, "session/set_config_option", params, ACP_HANDSHAKE_NS) {
+                        .Err(why) => {
+                            reply.started = true
+                            reply.error = why
+                            going.close(false)
+                            continue
+                        }
+                        .Ok(_) => { going.thought_level = wanted }
+                    }
+                }
+            }
+            let from = going.seen
+            generic_acp_send_prompt(mut going, req, from, false, "")
+            generic_acp_follow(move going, runs, req, mut reply, on)
+        }
+    }
+    if fresh { start_generic_acp_run(setup, settings, agent.clone(), sub_model, runs, req, mut reply, on) }
+    generic_acp_message(reply, agent.name, req.model.clone(), (std.sys.Clock.wall().ns / 1000000).to_u64())
+}
+
+priv fn take_generic_acp_runs(runs: std.sync.Mutex<GenericAcpRuns>, req: wire.Request) -> Vec<GenericAcpRun>
+    needs { std.sys.Process, std.sys.Fs } {
+    let held = std.sync.Mutex.with(runs) { mut r => std.mem.replace(mut r.active, []) }
+    let found: Vec<GenericAcpRun> = []
+    let others: Vec<GenericAcpRun> = []
+    for run in move held {
+        if run.session != req.session_id {
+            others.push(move run)
+        } else if found.is_empty() && generic_acp_fits(run, req) {
+            found.push(move run)
+        } else {
+            run.close(false)
+        }
+    }
+    std.sync.Mutex.with(runs) { mut r => for run in move others { r.active.push(move run) } }
+    found
+}
+
+priv fn generic_acp_fits(run: GenericAcpRun, req: wire.Request) -> bool {
+    if run.model_id != req.model.id { return false }
+    if !run.awaited.is_empty() {
+        if req.messages.len() <= run.seen { return false }
+        for id in run.awaited {
+            let answered = false
+            for i in run.seen..req.messages.len() {
+                if req.messages[i] is .ToolResult(r) && r.call_id == id { answered = true }
+            }
+            if !answered { return false }
+        }
+        return true
+    }
+    if run.last_reply.is_empty() || req.messages.len() <= run.seen { return false }
+    let anchored = false
+    for i in 0u64..req.messages.len() {
+        if req.messages[i] is .Assistant(m) && m.response_id is .Some(id) && id == run.last_reply { anchored = true }
+    }
+    let new_user = false
+    for i in run.seen..req.messages.len() {
+        if req.messages[i] is .User { new_user = true }
+    }
+    anchored && new_user
+}
+
+priv fn GenericAcpRun.bring(mut run: GenericAcpRun, req: wire.Request) needs { std.sys.Clock } {
+    if run.bridges.is_empty() {
+        run.awaited = []
+        return
+    }
+    let said: Vec<wire.Block> = []
+    for i in run.seen..req.messages.len() {
+        let .User { content, .. } = req.messages[i] else { continue }
+        said.push(.Text { text: "The user sent this message while you were working:".clone() })
+        for block in content { said.push(block.clone()) }
+    }
+    let last = run.awaited[run.awaited.len() - 1].clone()
+    run.bridges[0].offer(req.tools)
+    for i in run.seen..req.messages.len() {
+        let .ToolResult(r) = req.messages[i] else { continue }
+        let content = r.content.clone()
+        if r.call_id == last { for block in said { content.push(block.clone()) } }
+        run.bridges[0].give(r.call_id, content, r.is_error)
+    }
+    run.awaited = []
+}
+
+priv fn merged_agent_env(inherited: Vec<str>, extra: Vec<(str, str)>) -> Vec<str> {
+    if extra.is_empty() || inherited.is_empty() { return inherited.clone() }
+    let out: Vec<str> = []
+    for entry in inherited {
+        let replaced = false
+        for (name, _) in extra { if entry.starts_with("$name=") { replaced = true } }
+        if !replaced { out.push(entry.clone()) }
+    }
+    for (name, value) in extra { out.push("$name=$value") }
+    out
+}
+
+priv fn start_generic_acp_run(
+    setup: Setup,
+    settings: AcpSettings,
+    agent: AcpAgent,
+    sub_model: Option<str>,
+    runs: std.sync.Mutex<GenericAcpRuns>,
+    req: wire.Request,
+    mut reply: AcpReply,
+    on: wire.Delta -> (),
+) needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, wire.Abort } {
+    let program = agent.command.clone()
+    let use_bridge = agent.pi_tools != "off" && !req.tools.is_empty()
+    let bridges: Vec<Bridge> = []
+    if use_bridge {
+        let opened = try open_bridge(setup, req.tools.clone(), req.system.clone())
+        match move opened {
+            .Err(refusal) => {
+                for b in move bridges { b.close() }
+                reply.error = refusal.message.clone()
+                return
+            }
+            .Ok(b) => bridges.push(move b),
+        }
+    }
+    let own = setup.clone()
+    own.shell_env = merged_agent_env(setup.shell_env, agent.env)
+    let spawned = try start_piped(own, program, agent.args.clone())
+    let child = match spawned {
+        .Err(refusal) => {
+            for b in move bridges { b.close() }
+            reply.error = refusal.message.clone()
+            return
+        }
+        .Ok(c) => c,
+    }
+    reply.started = true
+    let servers = if !bridges.is_empty() { "[${bridges[0].acp_server_json()}]" } else { "[]".clone() }
+    let run = GenericAcpRun {
+        child, pipes: Pipes {}, bridges, session: req.session_id.clone(),
+        agent_id: agent.id.clone(), agent_name: agent.name.clone(), model_id: req.model.id.clone(),
+        auto_approve: settings.auto_approve, next_id: 1,
+    }
+    match generic_acp_call(mut run, "initialize", acp_init_params(), ACP_HANDSHAKE_NS) {
+        .Err(why) => {
+            reply.error = why
+            run.close(false)
+            return
+        }
+        .Ok(_) => {}
+    }
+    let session_params = "{\"cwd\":${acp_json_str(setup.cwd)},\"mcpServers\":$servers}"
+    let created = generic_acp_call(mut run, "session/new", session_params.clone(), ACP_HANDSHAKE_NS)
+    let session_result = match created {
+        .Ok(r) => r,
+        .Err(why) => {
+            if !agent.auth_method.is_empty() && why.contains("Authentication required") {
+                let auth_params = "{\"methodId\":${acp_json_str(agent.auth_method)}}"
+                match generic_acp_call(mut run, "authenticate", auth_params, ACP_HANDSHAKE_NS) {
+                    .Err(auth_err) => {
+                        reply.error = auth_err
+                        run.close(false)
+                        return
+                    }
+                    .Ok(_) => match generic_acp_call(mut run, "session/new", session_params, ACP_HANDSHAKE_NS) {
+                        .Ok(r2) => r2,
+                        .Err(err2) => {
+                            reply.error = err2
+                            run.close(false)
+                            return
+                        }
+                    },
+                }
+            } else {
+                reply.error = why
+                run.close(false)
+                return
+            }
+        }
+    }
+    let sid = str_arg(session_result, "sessionId")
+    if sid.is_empty() {
+        reply.error = "returned no session id".clone()
+        run.close(false)
+        return
+    }
+    run.acp_session = sid
+    let model_cfg = find_config_option_id(session_result, "model")
+    run.thought_config_id = find_config_option_id(session_result, "thought_level")
+    if sub_model is .Some(wanted) {
+        let switched = if !model_cfg.is_empty() {
+            let params = "{\"sessionId\":${acp_json_str(run.acp_session)},\"configId\":${acp_json_str(model_cfg)},\"value\":${acp_json_str(wanted)}}"
+            generic_acp_call(mut run, "session/set_config_option", params, ACP_HANDSHAKE_NS)
+        } else {
+            let params = "{\"sessionId\":${acp_json_str(run.acp_session)},\"modelId\":${acp_json_str(wanted)}}"
+            generic_acp_call(mut run, "session/set_model", params, ACP_HANDSHAKE_NS)
+        }
+        match switched {
+            .Err(why) => {
+                reply.error = why
+                run.close(false)
+                return
+            }
+            .Ok(updated) => {
+                let refreshed = find_config_option_id(updated, "thought_level")
+                if !refreshed.is_empty() { run.thought_config_id = refreshed }
+            }
+        }
+    }
+    if req.model.reasoning && !run.thought_config_id.is_empty() {
+        let wanted = acp_level_value(req.model, req.model.nearest_level(req.thinking))
+        let params = "{\"sessionId\":${acp_json_str(run.acp_session)},\"configId\":${acp_json_str(run.thought_config_id)},\"value\":${acp_json_str(wanted)}}"
+        match generic_acp_call(mut run, "session/set_config_option", params, ACP_HANDSHAKE_NS) {
+            .Err(why) => {
+                reply.error = why
+                run.close(false)
+                return
+            }
+            .Ok(_) => { run.thought_level = wanted }
+        }
+    }
+    let prefix_system = if agent.system_prompt == "off" { "".clone() } else { req.system.clone() }
+    generic_acp_send_prompt(mut run, req, 0, true, prefix_system)
+    generic_acp_follow(move run, runs, req, mut reply, on)
+}
+
+priv fn find_config_option_id(result: std.json.Value, target: str) -> str {
+    let options = result.get("configOptions") ?? .Null
+    let .List { items } = options else { return "" }
+    for i in 0u64..items.len() {
+        let opt = items[i].clone()
+        if str_arg(opt, "category") == target || str_arg(opt, "id") == target {
+            let id = str_arg(opt, "id")
+            if !id.is_empty() { return id }
+        }
+    }
+    ""
+}
+
+priv fn generic_acp_write(mut run: GenericAcpRun, line: str) {
+    run.pipes.input.push_str(line)
+    run.pipes.input.push_str("\n")
+}
+
+priv fn generic_acp_call(mut run: GenericAcpRun, method: str, params: str, timeout_ns: u64) -> std.Result<std.json.Value, str>
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    let id = run.next_id
+    run.next_id += 1
+    generic_acp_write(mut run, acp_request_json(id, method, params))
+    let deadline = std.sys.Clock.now() + timeout_ns
+    while run.pipes.out_open && std.sys.Clock.now() < deadline {
+        if wire.Abort.requested() { return .Err("aborted") }
+        feed(mut run.child, mut run.pipes)
+        if !run.bridges.is_empty() { run.bridges[0].serve() }
+        drain(mut run.child, mut run.pipes, ACP_STEP_NS)
+        for line in take_lines(mut run.pipes) {
+            let .Some(msg) = acp_parse_line(line) else { continue }
+            if num_arg(msg, "id") is .Some(got) && got == id.to_f64() && msg.get_view("method") is .None {
+                if msg.get_view("error") is .Some(_) { return .Err(acp_error_text(msg)) }
+                let .Some(result) = msg.get_view("result") else { return .Err("answered nothing".clone()) }
+                return .Ok(result.to_owned())
+            }
+            if msg.get_view("method") is .Some(_) && msg.get_view("id") is .Some(_) {
+                generic_acp_answer_request(mut run, msg)
+            }
+        }
+    }
+    if !run.pipes.out_open {
+        let stderr = truncate_tail(std.text.from_utf8_lossy(run.pipes.err.view_of()).trim(), 20, 4000).content
+        if stderr.is_empty() { return .Err("ended before answering".clone()) }
+        return .Err(stderr)
+    }
+    .Err("did not answer in time".clone())
+}
+
+priv fn generic_acp_answer_request(mut run: GenericAcpRun, msg: std.json.Value) {
+    let id = msg.get("id") ?? .Null
+    let id_json = id.encode()
+    let method = str_arg(msg, "method")
+    if method == "session/request_permission" {
+        let params = msg.get("params") ?? .Null
+        let tool_call = params.get("toolCall") ?? .Null
+        let encoded = tool_call.encode()
+        let ours = !run.bridges.is_empty() && (encoded.contains("MCP Tool ") || (encoded.contains("ServerName") && encoded.contains("blood")))
+        let allow = ours || run.auto_approve
+        let kinds: Vec<str> = if allow { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] }
+        let picked = acp_pick_option(params, kinds)
+        if picked.is_empty() {
+            generic_acp_write(mut run, "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}")
+        } else {
+            let answer = "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${acp_json_str(picked)}}}}"
+            generic_acp_write(mut run, answer)
+        }
+        return
+    }
+    generic_acp_write(mut run, "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+priv fn generic_acp_send_prompt(mut run: GenericAcpRun, req: wire.Request, from: u64, fresh: bool, system_prefix: str) {
+    let id = run.next_id
+    run.next_id += 1
+    run.prompt_id = id
+    let params = if fresh && !system_prefix.trim().is_empty() {
+        let blocks: Vec<str> = []
+        acp_put_text(mut blocks, system_prefix)
+        let end = req.messages.len()
+        if end > 0 && req.messages[end - 1] is .User { content, .. } {
+            let earlier = acp_transcript(req.messages.clone(), 0, end - 1)
+            acp_put_text(mut blocks, earlier)
+            acp_content_blocks(content.clone(), req.model.images, mut blocks)
+        } else {
+            let earlier = acp_transcript(req.messages.clone(), 0, end)
+            acp_put_text(mut blocks, earlier)
+            blocks.push("{\"type\":\"text\",\"text\":\"Continue.\"}")
+        }
+        "{\"sessionId\":${acp_json_str(run.acp_session)},\"prompt\":[${std.text.join(blocks, ",")}]}"
+    } else {
+        acp_prompt_params(run.acp_session.clone(), req.clone(), from, fresh)
+    }
+    generic_acp_write(mut run, acp_request_json(id, "session/prompt", params))
+}
+
+priv fn generic_acp_follow(
+    move run: GenericAcpRun,
+    runs: std.sync.Mutex<GenericAcpRuns>,
+    req: wire.Request,
+    mut reply: AcpReply,
+    on: wire.Delta -> (),
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } {
+    let now = move run
+    reply.started = true
+    let paused = false
+    while (now.pipes.out_open || now.pipes.err_open) && !reply.ended && !paused {
+        if wire.Abort.requested() {
+            reply.aborted = true
+            break
+        }
+        feed(mut now.child, mut now.pipes)
+        let pending: Vec<AskedCall> = []
+        if !now.bridges.is_empty() {
+            now.bridges[0].serve()
+            pending = now.bridges[0].pending()
+        }
+        if pending.len() > 0 {
+            reply.close_part(on)
+            for call in pending {
+                let args = if call.args.is_empty() { "{}".clone() } else { call.args.clone() }
+                let index = reply.parts.len()
+                on(.CallStart { index, id: call.call_id.clone(), name: call.name.clone() })
+                on(.CallArgs { index, json: args.clone() })
+                on(.BlockEnd { index })
+                reply.parts.push(.Call(wire.ToolCall { id: call.call_id.clone(), name: call.name.clone(), args }))
+                now.awaited.push(call.call_id.clone())
+            }
+            reply.calls = true
+            paused = true
+            break
+        }
+        drain(mut now.child, mut now.pipes, ACP_STEP_NS)
+        for line in take_lines(mut now.pipes) {
+            let .Some(msg) = acp_parse_line(line) else { continue }
+            if msg.get_view("method") is .Some(_) {
+                if msg.get_view("id") is .Some(_) {
+                    generic_acp_answer_request(mut now, msg)
+                } else {
+                    acp_event(msg, mut reply, on)
+                }
+                continue
+            }
+            if num_arg(msg, "id") is .Some(got) && got == now.prompt_id.to_f64() {
+                acp_prompt_result(msg, mut reply)
+                if reply.ended || reply.aborted { break }
+            }
+        }
+    }
+    reply.close_part(on)
+    if paused {
+        now.seen = req.messages.len()
+        std.sync.Mutex.with(runs) { mut r => r.active.push(move now) }
+        return
+    }
+    if reply.aborted {
+        now.close(false)
+        return
+    }
+    if reply.ended {
+        if reply.error.is_empty() {
+            now.turn += 1
+            let reply_id = "${now.agent_id}:${now.acp_session}:${now.turn}"
+            reply.conversation = reply_id.clone()
+            now.last_reply = reply_id
+            now.seen = req.messages.len()
+            now.awaited = []
+            std.sync.Mutex.with(runs) { mut r => r.active.push(move now) }
+        } else {
+            now.close(true)
+        }
+        return
+    }
+    let stderr = truncate_tail(std.text.from_utf8_lossy(now.pipes.err.view_of()).trim(), 20, 4000).content
+    if reply.error.is_empty() {
+        reply.error = if stderr.is_empty() { "it ended without an answer" } else { stderr }
+    }
+    now.close(false)
+}
+
+priv fn generic_acp_message(reply: AcpReply, label: str, model: wire.Model, at_ms: u64) -> wire.AssistantMessage {
+    let content: Vec<wire.Block> = []
+    for part in reply.parts {
+        match part {
+            .Text(text) => content.push(.Text { text: text.clone() }),
+            .Thinking(text) => content.push(.Thinking { text: text.clone() }),
+            .Call(call) => content.push(.Call(call.clone())),
+        }
+    }
+    let out = wire.AssistantMessage {
+        content, api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone(),
+        usage: reply.usage, at_ms,
+    }
+    if reply.aborted {
+        out.stop = .Aborted
+        out.error = .Some("Request was aborted".clone())
+    } else if !reply.error.is_empty() {
+        out.stop = .Error
+        out.error = .Some("$label: ${reply.error}")
+    } else if reply.calls {
+        out.stop = .ToolUse
+    } else {
+        out.stop = reply.stop
+        if !reply.conversation.is_empty() { out.response_id = .Some(reply.conversation.clone()) }
+    }
+    out
+}

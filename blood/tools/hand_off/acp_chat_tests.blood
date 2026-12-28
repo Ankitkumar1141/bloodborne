@@ -1,0 +1,105 @@
+// Tests for generic ACP agents declared under `acp.agents` in settings.json.
+namespace tools
+
+const FAKE_GENERIC_ACP: str = """
+#!/bin/sh
+printf '%s\\n' "$$@" > args
+: > requests
+while IFS= read -r line; do
+  printf '%s\\n' "$$line" >> requests
+  id=$$(printf '%s' "$$line" | sed -n 's/.*"id":\\([0-9][0-9]*\\).*/\\1/p')
+  case "$$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\\n' "$$id";;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"k-1","configOptions":[{"id":"model","category":"model","options":[{"value":"auto","name":"auto"}]},{"id":"thought_level","category":"thought_level","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}\\n' "$$id";;
+    *'"method":"session/set_config_option"'*|*'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$$id";;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"k-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from kiro"}}}}\\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":4}}}\\n' "$$id";;
+  esac
+done
+"""
+
+test "parse_acp_settings reads agents and autoApproveTools from settings.json" {
+    let parsed = parse_acp_settings(r#"{
+      "acp": {
+        "autoApproveTools": false,
+        "agents": {
+          "kiro": {
+            "name": "Kiro",
+            "command": "/usr/bin/kiro-cli",
+            "args": ["acp", "--agent-engine=v3"],
+            "piTools": "off",
+            "systemPrompt": "prompt"
+          }
+        }
+      }
+    }"#)
+    assert !parsed.auto_approve && parsed.agents.len() == 1
+    let kiro = parsed.agents[0].clone()
+    assert kiro.id == "kiro" && kiro.name == "Kiro" && kiro.command == "/usr/bin/kiro-cli"
+    assert kiro.args == ["acp", "--agent-engine=v3"] && kiro.pi_tools == "off"
+    assert parse_acp_settings("{}").agents.is_empty()
+}
+
+test "acp provider lists stored models, falls back to base agent, and runs prompts" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-generic-acp")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/fake-acp", FAKE_GENERIC_ACP)?
+        let _ = bash_says(setup_in(dir), "chmod +x fake-acp")
+        put("$dir/models-store.json", r#"{
+          "acp": {
+            "checkedAt": 1700000000000,
+            "models": [
+              {"id":"kiro","name":"Kiro","api":"acp","provider":"acp","baseUrl":"stdio://kiro","reasoning":false,"input":["text","image"],"contextWindow":128000,"maxTokens":16384},
+              {"id":"kiro/claude-sonnet-5.6","name":"claude-sonnet-5.6 (Kiro)","api":"acp","provider":"acp","baseUrl":"stdio://kiro","reasoning":true,"thinkingLevelMap":{"off":null,"low":"low","high":"high"},"input":["text","image"],"contextWindow":200000,"maxTokens":32768},
+              {"id":"other/m","name":"Other","api":"acp","provider":"acp","baseUrl":"stdio://other"}
+            ]
+          }
+        }"#)?
+        let cfg = AcpSettings {
+            auto_approve: false,
+            agents: [AcpAgent {
+                id: "kiro", name: "Kiro", command: "$dir/fake-acp",
+                args: ["acp", "--flag"], pi_tools: "off",
+            }],
+        }
+        provide { AgyKeys("p"), tools.Provider.Acp(setup_in(dir), cfg.clone(), "$dir/models-store.json") } {
+            let models = wire.Provider.models()
+            assert models.len() == 3
+            let acp_models = models.filter(|m| m.provider == ACP_PROVIDER)
+            assert acp_models.len() == 2 && acp_models[0].id == "kiro" && acp_models[1].id == "kiro/claude-sonnet-5.6"
+            assert acp_models[1].reasoning && acp_models[1].context_window == 200000
+
+            let heard: Vec<str> = []
+            let req = wire.Request {
+                model: acp_models[1].clone(),
+                system: "be brief",
+                messages: [agy_user("hello")],
+                tools: [agy_spec("read", .Read)],
+                thinking: .High,
+                session_id: "s-acp",
+            }
+            let reply = agy_converse(req.clone(), mut heard)
+            assert reply.stop == .Stop && acp_blocks_text(reply.content) == "from kiro"
+            assert reply.response_id == .Some("kiro:k-1:1") && reply.usage.total == 7
+            assert contents("$dir/args") == "acp\n--flag\n"
+            let requests = contents("$dir/requests").lines()
+            assert requests.len() == 5
+            assert requests[0].contains("\"method\":\"initialize\"")
+            assert requests[1].contains("\"method\":\"session/new\"") && requests[1].contains("\"mcpServers\":[]")
+            assert requests[2].contains("\"configId\":\"model\"") && requests[2].contains("\"value\":\"claude-sonnet-5.6\"")
+            assert requests[3].contains("\"configId\":\"thought_level\"") && requests[3].contains("\"value\":\"high\"")
+            assert requests[4].contains("\"method\":\"session/prompt\"") && requests[4].contains("be brief")
+        }
+        // Without models-store.json the agent still registers its default model.
+        provide { AgyKeys("p"), tools.Provider.Acp(setup_in(dir), cfg, "$dir/missing.json") } {
+            let acp_models = wire.Provider.models().filter(|m| m.provider == ACP_PROVIDER)
+            assert acp_models.len() == 1 && acp_models[0].id == "kiro" && acp_models[0].name == "Kiro"
+        }
+    }
+}

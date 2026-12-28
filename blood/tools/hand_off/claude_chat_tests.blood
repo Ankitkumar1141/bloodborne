@@ -261,13 +261,22 @@ priv layer Keys(provider: str): wire.Provider {
 test "claude answers for Anthropic's models only without an API key for them" {
     provide { std.sys.Host, wire.Abort.Never } {
         provide { Keys("p"), tools.Provider.Claude(setup_in("/tmp"), .Some("/nowhere/claude")) } {
-            assert wire.Provider.models().len() == 1 + CLAUDE_MODELS.len()
+            let models = wire.Provider.models()
+            assert models.len() == 1 + CLAUDE_MODELS.len()
+            assert models[1].images
             assert wire.Provider.stream(chat_request([user_says("x")])) { _ => {} }.api == wire.PROGRAM_API
             let other = chat_request([user_says("x")])
             other.model.api = "key"
             assert wire.Provider.stream(other) { _ => {} }.api == "key"
+            // Another program-backed provider (like antigravity or acp) passes through untouched.
+            let foreign = chat_request([user_says("x")])
+            foreign.model.provider = ANTIGRAVITY_PROVIDER
+            assert wire.Provider.stream(foreign) { _ => {} }.api == "key"
         }
         provide { Keys("p"), tools.Provider.Claude(setup_in("/tmp"), .None) } { assert wire.Provider.models().len() == 1 }
         provide { Keys("anthropic"), tools.Provider.Claude(setup_in("/tmp"), .Some("/nowhere/claude")) } { assert wire.Provider.models().len() == 1 }
     }
+    // A foreign program-backed assistant turn is never resumed by claude.
+    let foreign_turn = wire.AssistantMessage { content: [.Text { text: "hi" }], api: wire.PROGRAM_API, provider: ANTIGRAVITY_PROVIDER, model: "m", response_id: .Some("acp-1") }
+    assert last_turn([.Assistant(foreign_turn)]) is .None
 }

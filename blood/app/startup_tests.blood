@@ -198,8 +198,12 @@ test "a saved Claude model runs through claude, which nobody gets unasked" {
         // An id that is not in the list is passed on.
         let typed = begin(parse_args(["--no-session", "--model", "anthropic/new"]))?
         assert typed.setup.model is .Some(m) && m.id == "new" && m.api == wire.PROGRAM_API
-        // The catalog's entry for the same provider needs an API key.
+        // The catalog's entry for the same provider needs an API key, and multiple program providers are all excluded.
         let keyed = model_of("anthropic", "old", "Old")
-        assert known_models([keyed, model_of("p", "one", "One")], wire.Provider.models()).len() == 2
+        let agy = model_of(tools.ANTIGRAVITY_PROVIDER, "neon", "Neon")
+        agy.api = wire.PROGRAM_API
+        let combined = wire.Provider.models()
+        combined.push(agy)
+        assert known_models([keyed, model_of("p", "one", "One")], combined).len() == 3
     }
 }

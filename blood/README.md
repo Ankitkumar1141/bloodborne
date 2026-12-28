@@ -18,7 +18,7 @@ blood build app --release -o out/bloodborne
 
 From the repository root, `scripts/verify-native.sh` runs the full check that CI runs, and `scripts/build-blood-release.sh` packages an archive with `SHA256SUMS` in `blood/out/release/`. Published archives come from the CI workflow on Ubuntu 24.04, so they run on older systems than an archive built on a rolling distribution.
 
-The model catalog is in the binary. A folder of model data replaces it: the one in `BLOODBORNE_DATA_DIR`, or a `data` folder beside the binary that contains `.manifest.json`. The data comes from Pi, whose `packages/ai` generates `src/providers/data`. To rebuild the catalog in the binary:
+The model catalog is in the binary. A folder of model data replaces it: the one in `BLOODBORNE_DATA_DIR`, or a `data` folder beside the binary that contains `.manifest.json`. The data comes from Pi, whose `packages/ai` generates `src/providers/data`. The models an installed `agy` offers are added from its Agent Client Protocol session catalog, with a built-in list when it cannot answer. To rebuild the catalog in the binary:
 
 ```bash
 blood run catalog.main -- <pi checkout>/packages/ai/src/providers/data ai/models/catalog_data.blood
@@ -37,7 +37,7 @@ blood run catalog.main -- <pi checkout>/packages/ai/src/providers/data ai/models
 | Hyprland's `hyprctl`, with `grim` or `wtype` | The `screenshot` and `keyboard` tools, if they are turned on | The tool returns an error |
 | `wl-paste`, `xclip` or `xsel` | `Ctrl+V` (`xsel` has no images) | Only the terminal's own paste works |
 | `trash` | Deleting a session | The session is deleted for good |
-| `agy` on `PATH`, signed in | The `antigravity` tool | Tool is not offered |
+| `agy` on `PATH`, signed in | The `antigravity` tool and Antigravity models in `/model` | Neither is offered |
 | `claude` on `PATH`, signed in | Claude models without an API key, and the `claude` tool | Neither is offered |
 | `copilot` on `PATH`, signed in | The `copilot` tool | Tool is not offered |
 | `gemini` on `PATH`, signed in | The `gemini` tool | Tool is not offered |
@@ -65,7 +65,7 @@ Amazon Bedrock is not in the list, because it has no sign-in here. It reads `AWS
 | OpenRouter | `auth login openrouter`, or its API key. Signing in creates a lasting key: `/logout` forgets it here, and you delete it at OpenRouter. |
 | OpenCode Go, Z.AI, Qwen, Xiaomi | Save the plan's API key under `opencode-go`, `zai`, `zai-coding-cn`, `qwen-token-plan*`, or `xiaomi-token-plan-*` |
 | OpenCode Go in Claude Code | `bloodborne claude-go` runs your installed `claude` using your saved `opencode-go` key. Everything after it goes to `claude`, like `--model kimi-k3`. Claude Code's settings are not changed. |
-| Google AI (Pro / Ultra) | Install `agy` and run `agy login`, or install `gemini` and run it to sign in. Then ask for Antigravity or Gemini in Build mode. Both take whole tasks and are not in `/model`. |
+| Google AI (Pro / Ultra) | Install `agy` and run `agy login`. Its subscription models appear in `/model` as `antigravity/<model>` and run with Bloodborne's tools; `/model` from `gemini` is not offered. Or ask for Antigravity or Gemini in Build mode; those take whole tasks. |
 | Claude | Install `claude` and run `claude auth login`. Pick a Claude model with `/model` or `--model anthropic/claude-opus-5-6`, or ask another model to hand Claude a task. With an Anthropic API key, from `ANTHROPIC_API_KEY` or `/login`, Bloodborne calls the API instead. |
 | GitHub Copilot | Install `copilot`, run `copilot login`, and ask for Copilot in Build mode. It takes whole tasks and is not in `/model`. |
 
@@ -155,7 +155,7 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **Every tool states what it can do.** `wire.ToolSpec.access` has no default, and `Access.allowed_in` says what each mode allows. Plan mode and `explore` subagents turn off `edit`, `write`, `bash`, MCP tools and hand-offs.
   - A server's own `readOnlyHint` does not count, unless your user-level `mcp.json` has `"trustReadOnlyHint": true` for it. A project cannot set that.
   - Plan and Ask mode are checks at run time, not a sandbox. `bash`, MCP servers and hand-off agents are separate programs that Blood's types do not confine.
-- **No Google AI Ultra sign-in.** Pi's OAuth client for it stays out of this repository, and Google limits that sign-in to approved apps. The `antigravity` tool runs Google's own `agy`, unmodified and with its own sign-in, which Bloodborne never reads.
+- **No Google AI Ultra sign-in.** Pi's OAuth client for it stays out of this repository, and Google limits that sign-in to approved apps. The `antigravity` tool and provider run Google's own `agy`, unmodified and with its own sign-in, which Bloodborne never reads. The provider speaks ACP to `agy acp` and offers the session's tools over MCP; `agy`'s own permission settings still apply to its own tools.
 - **No Claude plan sign-in.** Anthropic does not let other programs use it. Bloodborne runs Anthropic's own `claude`, unmodified and with its own sign-in, which it never reads.
   - Without an Anthropic API key, `/model` offers Claude models through `claude`. Claude Code's own tools, hooks, instructions and permission settings are off there.
   - Claude gets Bloodborne's tools over MCP, through two named pipes in a private temporary folder. Its calls run in the agent loop like those of any other model (`tools/hand_off/claude_chat.blood`, `claude_bridge.blood`).
