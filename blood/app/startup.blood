@@ -87,9 +87,10 @@ pub fn start(a: Args, place: Place, move p: Prepared, all: Vec<wire.Model>) -> R
     let notices = p.notices.clone()
     let session = move p.session
     let cwd = session.header.cwd.clone()
-    let scope = ai.resolve_scope(a.models.clone() ?? settings.scope.clone(), wire.Provider.models())
+    let models = wire.Provider.models()
+    let scope = ai.resolve_scope(a.models.clone() ?? settings.scope.clone(), models)
     for w in scope.warnings { notices.push(w.clone()) }
-    let choice = initial_model(a, settings, session, all, scope, mut notices)?
+    let choice = initial_model(a, settings, session, all, models, scope, mut notices)?
     let found = from.load(settings, cwd, trusted, mut notices)
     let setup = agent.Setup {
         sources: from,
@@ -110,6 +111,7 @@ pub fn start(a: Args, place: Place, move p: Prepared, all: Vec<wire.Model>) -> R
         todo_write_enabled: tool_enabled(a, agent.TODOWRITE_TOOL_NAME),
         todo_read_enabled: tool_enabled(a, agent.TODOREAD_TOOL_NAME),
     }
+    setup.resolve_models(models, mut notices)
     if found.extension_notice() is .Some(text) { notices.push(text.clone()) }
     setup.notices = notices
     if a.name is .Some(n) { name_session(mut session, n.trim())? }
@@ -193,8 +195,7 @@ priv struct Initial {
 }
 
 // The command line wins, then what the session last used, then the settings, then the first model.
-priv fn initial_model(a: Args, settings: agent.Settings, session: agent.Session, all: Vec<wire.Model>, scope: ai.Scope, mut notices: Vec<str>) -> Initial needs { wire.Provider } fails { Refused } {
-    let models = wire.Provider.models()
+priv fn initial_model(a: Args, settings: agent.Settings, session: agent.Session, all: Vec<wire.Model>, models: Vec<wire.Model>, scope: ai.Scope, mut notices: Vec<str>) -> Initial fails { Refused } {
     let used = session.branch_settings()
     let out = Initial {}
     if settings.thinking is .Some(n) { out.thinking = wire.thinking_from(n) ?? out.thinking }

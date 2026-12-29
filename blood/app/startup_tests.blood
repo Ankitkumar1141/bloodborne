@@ -188,6 +188,31 @@ priv layer WithClaude: wire.Provider needs { wire.Provider } {
     }
 }
 
+test "compaction and subagent model settings resolve against the available catalog" {
+    provide { std.sys.Stdio.Null, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, TestProvider } {
+        std.sys.Fs.make_dir_all("/w")?
+        put("/a/settings.json", "{\"defaultThinkingLevel\":\"xhigh\"}")?
+        let plain = begin(parse_args(["--no-session"]))?
+        assert plain.setup.thinking == .XHigh && plain.setup.compaction_thinking == .Low
+        assert plain.setup.compaction_model is .None && plain.setup.explore_model is .None && plain.setup.general_model is .None
+        assert plain.setup.explore_thinking is .None && plain.setup.notices.is_empty()
+
+        put("/a/settings.json", "{\"compaction\":{\"model\":\"p/two\",\"thinking\":\"high\"},\"subagents\":{\"exploreModel\":\"p/one\",\"exploreThinking\":\"medium\",\"generalModel\":\"p/gone\"}}")?
+        let set = begin(parse_args(["--no-session"]))?
+        assert set.setup.compaction_model is .Some(m) && m.provider == "p" && m.id == "two"
+        assert set.setup.compaction_thinking == .High
+        assert set.setup.explore_model is .Some(m) && m.provider == "p" && m.id == "one"
+        assert set.setup.explore_thinking is .Some(.Medium)
+        assert set.setup.general_model is .None
+        assert std.text.join(set.setup.notices, "\n") == "Unknown model \"p/gone\" in subagents.generalModel. Using the current model."
+
+        put("/a/settings.json", "{\"compaction\":{\"model\":\"p/gone\"}}")?
+        let bad = begin(parse_args(["--no-session"]))?
+        assert bad.setup.compaction_model is .None
+        assert std.text.join(bad.setup.notices, "\n") == "Unknown model \"p/gone\" in compaction.model. Using the current model."
+    }
+}
+
 test "a saved Claude model runs through claude, which nobody gets unasked" {
     provide { std.sys.Stdio.Null, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, TestProvider, WithClaude } {
         std.sys.Fs.make_dir_all("/w")?

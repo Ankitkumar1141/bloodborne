@@ -1,0 +1,77 @@
+// The model and thinking level a summary request actually uses.
+namespace agent
+
+// Runs one compaction against a scripted provider and returns what it saw.
+priv fn compaction_run(compaction: Option<wire.Model>, summary_think: Option<wire.Thinking>, move stage: Stage) -> Stage fails { SessionError } {
+    let shared = std.sync.Shared.new_mutex(stage)
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        provide { FakeProvider(shared), FakeHost(shared) } {
+            let core = long_core(2)?
+            core.model = test_model()
+            core.model.reasoning = true
+            core.model.thinking_map = r#"{"xhigh":"x"}"#
+            core.thinking = .XHigh
+            core.compaction_model = compaction.clone()
+            if summary_think is .Some(level) { core.compaction_thinking = level }
+            assert compact_now(mut core, "")
+        }
+    }
+    std.sync.Shared.with_mutex(shared) { mut s => s.clone() }
+}
+
+// Runs one compaction and returns what the provider saw.
+priv fn compaction_request(compaction: Option<wire.Model>, summary_think: Option<wire.Thinking>) -> wire.Request fails { SessionError } {
+    let stage = compaction_run(compaction, summary_think, Stage {})?
+    stage.requests[0].clone()
+}
+
+priv fn reasoning_model(map: str) -> wire.Model {
+    let m = test_model()
+    m.id = "fast"
+    m.provider = "q"
+    m.reasoning = true
+    m.thinking_map = map.clone()
+    m
+}
+
+test "summary defaults to the parent model with low thinking even at xhigh" {
+    let req = compaction_request(.None, .None)?
+    assert req.model.id == "m" && req.model.provider == "p"
+    assert req.thinking == .Low
+}
+
+test "summary uses the configured model and thinking level" {
+    let req = compaction_request(.Some(reasoning_model("{}")), .Some(.Medium))?
+    assert req.model.id == "fast" && req.model.provider == "q"
+    assert req.thinking == .Medium
+}
+
+test "summary thinking is capped to levels the compaction model offers" {
+    let capped = reasoning_model(r#"{"medium":null,"high":null}"#)
+    let req = compaction_request(.Some(capped), .Some(.XHigh))?
+    assert req.thinking == .Low
+}
+
+test "a non-reasoning compaction model gets no thinking" {
+    let req = compaction_request(.Some(test_model()), .Some(.High))?
+    assert req.thinking == .Off
+}
+
+test "a summary overflow on the configured model retries once on the current model" {
+    let told = reply("")
+    told.stop = .Error
+    told.error = .Some("prompt is too long")
+    let shown = reply("")
+    shown.usage.input = 200000
+    let configured = reasoning_model("{}")
+    configured.context_window = 1000
+    for failed in [told.clone(), shown.clone()] {
+        let stage = compaction_run(.Some(configured.clone()), .Some(.Max), Stage { replies: [failed.clone(), reply("SUM")] })?
+        assert stage.requests.len() == 2
+        assert stage.requests[0].model.id == "fast" && stage.requests[0].model.provider == "q"
+        assert stage.requests[0].thinking == .High
+        assert stage.requests[1].model.id == "m" && stage.requests[1].model.provider == "p"
+        assert stage.requests[1].thinking == .XHigh
+    }
+}

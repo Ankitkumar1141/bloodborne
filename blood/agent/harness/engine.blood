@@ -20,6 +20,16 @@ pub struct Setup {
     pub session_dir: Option<str> = .None
     pub model: Option<wire.Model> = .None
     pub thinking: wire.Thinking = .Medium
+    /// The model that summarizes the session; none for the current model.
+    pub compaction_model: Option<wire.Model> = .None
+    /// The level summarization uses.
+    pub compaction_thinking: wire.Thinking = .Low
+    /// The model an explore subagent uses; none for the current model.
+    pub explore_model: Option<wire.Model> = .None
+    /// The model a general subagent uses; none for the current model.
+    pub general_model: Option<wire.Model> = .None
+    /// The level an explore subagent uses; none for the parent's level.
+    pub explore_thinking: Option<wire.Thinking> = .None
     pub agent_mode: wire.AgentMode = .Build
     /// Whether the model may delegate to `task` subagents.
     pub task_enabled: bool = true
@@ -44,6 +54,28 @@ priv struct Engine {
 }
 
 const NO_MODEL: str = "No model selected. Choose one with /model, or set up a provider first."
+
+/// Resolves the compaction and subagent model settings against `models`, and reports unknown ones. An
+/// unknown model falls back to the current model. The thinking choices come from the settings too.
+pub fn Setup.resolve_models(mut s: Setup, models: Vec<wire.Model>, mut notices: Vec<str>) {
+    s.compaction_thinking = s.settings.compaction_thinking
+    s.explore_thinking = s.settings.explore_thinking
+    s.compaction_model = setting_model(s.settings.compaction_model, "compaction.model", models, mut notices)
+    s.explore_model = setting_model(s.settings.explore_model, "subagents.exploreModel", models, mut notices)
+    s.general_model = setting_model(s.settings.general_model, "subagents.generalModel", models, mut notices)
+}
+
+// The catalog entry named `provider/id`, or nothing with a notice.
+priv fn setting_model(name: Option<str>, key: str, models: Vec<wire.Model>, mut notices: Vec<str>) -> Option<wire.Model> {
+    let .Some(wanted) = name else { return .None }
+    if (try wanted.find("/")).ok() is .Some(i) {
+        for m in models {
+            if m.provider == wanted[0..i] && m.id == wanted[i + 1..wanted.len()] { return .Some(m.clone()) }
+        }
+    }
+    notices.push("Unknown model \"$wanted\" in $key. Using the current model.")
+    .None
+}
 
 /// Serves commands until `Quit` or until the command channel closes. The last event is `Closed`.
 pub fn serve(commands: std.sync.Channel<wire.Command>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, move setup: Setup, move session: Session)
@@ -156,6 +188,8 @@ priv fn engine_for(move setup: Setup, move session: Session) -> Engine {
         model,
         thinking: if has_model { model.nearest_level(setup.thinking) } else { setup.thinking },
         retry: setup.settings.retry,
+        compaction_model: setup.compaction_model.clone(),
+        compaction_thinking: setup.compaction_thinking,
     }
     core.compaction = setup.settings.compaction_for(core.model.provider, core.model.id, core.model.context_window)
     let wanted = setup.thinking
@@ -185,12 +219,19 @@ priv fn Engine.handle(mut e: Engine, c: wire.Command, desk: std.sync.Shared<std.
             let cfg = SubagentConfig {
                 cwd: e.setup.cwd.clone(),
                 model: e.core.model.clone(),
-                thinking: e.core.thinking,
+                thinking: e.wanted,
                 retry: e.core.retry,
                 compaction: e.core.compaction,
+                compaction_model: e.core.compaction_model.clone(),
+                compaction_thinking: e.core.compaction_thinking,
+                explore_compaction: e.subagent_policy(e.setup.explore_model),
+                general_compaction: e.subagent_policy(e.setup.general_model),
                 sequential_tools: e.core.sequential_tools,
                 files: e.setup.prompt.files.clone(),
                 task_enabled: e.setup.task_enabled,
+                explore_model: e.setup.explore_model.clone(),
+                general_model: e.setup.general_model.clone(),
+                explore_thinking: e.setup.explore_thinking,
             }
             let before = todos.get()
             // The todo tools go around `AgentToolbox`, not below it; see `TodoToolbox`.
@@ -295,7 +336,7 @@ priv fn Engine.handle(mut e: Engine, c: wire.Command, desk: std.sync.Shared<std.
                 .Some(why) => complain(why),
                 .None => {
                     Host.emit(.Notice { text: "Logged out of $provider", is_error: false })
-                    Host.emit(.Models(wire.Provider.models()))
+                    refresh_models(mut e, true)
                     Host.emit(.Providers(wire.Accounts.providers()))
                 }
             }
@@ -307,7 +348,24 @@ priv fn Engine.handle(mut e: Engine, c: wire.Command, desk: std.sync.Shared<std.
     }
 }
 
-priv fn Engine.run_login(e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, provider: str, method: str)
+priv fn Engine.subagent_policy(e: Engine, model: Option<wire.Model>) -> Option<CompactionPolicy> {
+    let .Some(m) = model else { return .None }
+    let policy = e.setup.settings.compaction_for(m.provider, m.id, m.context_window)
+    if e.auto_compaction is .Some(on) { policy.enabled = on }
+    .Some(policy)
+}
+
+priv fn refresh_models(mut e: Engine, announce: bool) needs { Host, wire.Provider } {
+    let models = wire.Provider.models()
+    let notices: Vec<str> = []
+    e.setup.resolve_models(models, mut notices)
+    for n in notices { complain(n) }
+    e.core.compaction_model = e.setup.compaction_model.clone()
+    e.core.compaction_thinking = e.setup.compaction_thinking
+    if announce { Host.emit(.Models(models)) }
+}
+
+priv fn Engine.run_login(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, provider: str, method: str)
     needs { Host, wire.Provider, wire.Accounts } {
     begin_login(desk)
     defer end_login(desk)
@@ -334,7 +392,7 @@ priv fn Engine.run_login(e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>,
     )
     Host.emit(.LoginDone { provider: provider.clone(), error: error.clone() })
     if error.is_none() {
-        Host.emit(.Models(wire.Provider.models()))
+        refresh_models(mut e, true)
         Host.emit(.Providers(wire.Accounts.providers()))
     }
 }

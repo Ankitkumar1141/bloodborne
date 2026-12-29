@@ -65,7 +65,8 @@ priv fn branch_summary(core: Core, left: Vec<u64>, instructions: str, reserve: u
 
 priv fn summarize_branch(core: Core, left: Vec<u64>, instructions: str, reserve: u64) -> BranchDone
     needs { Host, wire.Provider, wire.Abort, Pause, std.sys.Clock, std.sys.Random } fails { CompactError } {
-    let window = if core.model.context_window == 0 { 128_000 } else { core.model.context_window }
+    let size = if core.compaction_model is .Some(m) { m.context_window } else { core.model.context_window }
+    let window = if size == 0 { 128_000 } else { size }
     let plan = branch_plan(core.session, left, if window > reserve { window - reserve } else { 0 })
     if plan.history.is_empty() { return BranchDone { text: "No content to summarize" } }
     let focus = if instructions.is_empty() { "" } else { "\n\nAdditional focus: $instructions" }

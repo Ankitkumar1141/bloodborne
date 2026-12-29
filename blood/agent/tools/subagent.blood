@@ -7,6 +7,8 @@ pub const TASK_TOOL_NAME: str = "task"
 /// Maximum model turns allowed for a single subagent run.
 pub const MAX_SUBAGENT_TURNS: u64 = 15
 
+const SUMMARY_PROMPT: str = "Turn limit reached. Summarize what you found so far with exact file paths, without calling any tools."
+
 const TASK_SCHEMA: str = r#"{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","description":"Clear task description and what to return."},"agent":{"type":"string","enum":["explore","general"],"description":"Subagent type: \"explore\" (default, read-only search/research) or \"general\" (all active tools in Build mode; read-only in Plan mode)."},"description":{"type":"string","description":"Optional short 3-6 word label for live progress display."}}}"#
 
 const TASK_DESCRIPTION: str = "Delegate a focused task to a bounded subagent with its own context window (up to 15 turns). Use agent=\"explore\" (default) for read-only codebase research, or agent=\"general\" for self-contained subtasks."
@@ -24,8 +26,15 @@ pub struct SubagentConfig {
     pub cwd: str
     pub model: wire.Model
     pub thinking: wire.Thinking = .Off
+    pub explore_model: Option<wire.Model> = .None
+    pub general_model: Option<wire.Model> = .None
+    pub explore_thinking: Option<wire.Thinking> = .None
     pub retry: RetryPolicy = RetryPolicy {}
     pub compaction: CompactionPolicy = CompactionPolicy {}
+    pub compaction_model: Option<wire.Model> = .None
+    pub compaction_thinking: wire.Thinking = .Low
+    pub explore_compaction: Option<CompactionPolicy> = .None
+    pub general_compaction: Option<CompactionPolicy> = .None
     pub sequential_tools: bool = false
     pub files: Vec<ContextFile> = []
     /// Off when the command line leaves `task` out.
@@ -49,6 +58,20 @@ priv struct SubagentState {
     turns: u64 = 0
     tool_calls: u64 = 0
     last_tool: str = ""
+}
+
+priv struct SubagentRun {
+    end: RunEnd
+    turns: u64
+    tool_calls: u64
+    hit_turn_limit: bool = false
+}
+
+priv layer EmptyToolbox: wire.Toolbox {
+    fn specs() -> Vec<wire.ToolSpec> { [] }
+    fn run(call: wire.ToolCall, context: wire.ToolContext, on: str -> ()) -> wire.ToolOutcome {
+        subagent_error("Tools are unavailable while summarizing")
+    }
 }
 
 priv layer SubagentHost(
@@ -194,17 +217,23 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
         .Ok(parsed) => parsed,
         .Err(why) => return subagent_error(why),
     }
-    let mode: wire.AgentMode = if args.agent_kind == "explore" { .Plan } else { parent }
+    let explore = args.agent_kind == "explore"
+    let mode: wire.AgentMode = if explore { .Plan } else { parent }
     let read_only = mode == .Plan
+    let model = (if explore { cfg.explore_model.clone() } else { cfg.general_model.clone() }) ?? cfg.model.clone()
+    let wanted: wire.Thinking = if explore { cfg.explore_thinking ?? cfg.thinking } else { cfg.thinking }
+    let thinking = model.nearest_level(wanted)
     let state = std.sync.Shared.new_mutex(SubagentState {})
     defer std.sync.Shared.release_mutex(move state)
     let session = Session.start(cfg.cwd, .None, new_session_id(), .None)
     let child_core = Core {
         session,
-        model: cfg.model.clone(),
-        thinking: cfg.thinking,
+        model: model.clone(),
+        thinking,
         retry: cfg.retry,
-        compaction: cfg.compaction,
+        compaction: (if explore { cfg.explore_compaction } else { cfg.general_compaction }) ?? cfg.compaction,
+        compaction_model: cfg.compaction_model.clone(),
+        compaction_thinking: cfg.compaction_thinking,
         sequential_tools: cfg.sequential_tools,
         max_turns: MAX_SUBAGENT_TURNS,
         prompt: .Some(PromptInputs {
@@ -217,22 +246,35 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
     let ran = try {
         provide { SubagentHost(call.id.clone(), args.agent_kind.clone(), args.label.clone(), state), SubagentToolbox(mode) } {
             child_core.declare_prompt()?
-            run_agent(mut child_core, [.User { content: [.Text { text: args.prompt.clone() }], at_ms: now_ms() }], false)?
+            let end = run_agent(mut child_core, [.User { content: [.Text { text: args.prompt.clone() }], at_ms: now_ms() }], false)?
+            let (turns, tool_calls) = std.sync.Shared.with_mutex(state) { mut s => (s.turns, s.tool_calls) }
+            let hit_turn_limit = end.hit_turn_limit
+            if hit_turn_limit && !wire.Abort.requested() && needs_summary(end) {
+                compact_if_full(mut child_core)
+                child_core.max_turns = 1
+                let summary = try {
+                    provide { EmptyToolbox } {
+                        child_core.declare_prompt()?
+                        run_agent(mut child_core, [user_text(SUMMARY_PROMPT, now_ms())], false)?
+                    }
+                }
+                if summary is .Ok(done) && usable_summary(done) {
+                    end = done
+                }
+            }
+            SubagentRun { end, turns, tool_calls, hit_turn_limit }
         }
     }
-    let (turns, tool_calls) = std.sync.Shared.with_mutex(state) { mut s => (s.turns, s.tool_calls) }
-    let w = std.json.Writer.new()
-    w.object() { mut w =>
-        w.field_str("agent", args.agent_kind)
-        w.field_bool("readOnly", read_only)
-        w.field_u64("turns", turns)
-        w.field_u64("toolCalls", tool_calls)
-    }
-    let details = w.finish()
-    let end = match ran {
+    let run = match ran {
         .Ok(done) => done,
-        .Err(err) => return wire.ToolOutcome { content: [.Text { text: "Subagent failed: ${err.text()}" }], details, is_error: true },
+        .Err(err) => {
+            let (turns, tool_calls) = std.sync.Shared.with_mutex(state) { mut s => (s.turns, s.tool_calls) }
+            let details = subagent_details(args.agent_kind, read_only, model, turns, tool_calls)
+            return wire.ToolOutcome { content: [.Text { text: "Subagent failed: ${err.text()}" }], details, is_error: true }
+        },
     }
+    let details = subagent_details(args.agent_kind, read_only, model, run.turns, run.tool_calls)
+    let end = run.end
     let text = ""
     let is_error = wire.Abort.requested()
     if end.last is .Some(last) {
@@ -248,7 +290,35 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
     } else if is_error {
         text = "Subagent aborted"
     }
-    if text.is_empty() { text = "(subagent returned no text)" }
-    if end.hit_turn_limit { text.push("\n\nStopped after ${MAX_SUBAGENT_TURNS} turns before it was finished.") }
+    let empty = text.trim().is_empty()
+    if empty { text = "(subagent returned no text)" }
+    if run.hit_turn_limit {
+        text.push("\n\nStopped after ${MAX_SUBAGENT_TURNS} turns before it was finished.")
+    }
     wire.ToolOutcome { content: [.Text { text }], details, is_error }
+}
+
+priv fn needs_summary(end: RunEnd) -> bool {
+    let .Some(last) = end.last else { return false }
+    if last.stop is .Error || last.stop is .Aborted { return false }
+    let prose = content_text(last.content, "")
+    prose.trim().is_empty() || !calls_of(last).is_empty()
+}
+
+priv fn usable_summary(end: RunEnd) -> bool {
+    let .Some(last) = end.last else { return false }
+    if last.stop is .Error || last.stop is .Aborted { return false }
+    !content_text(last.content, "").trim().is_empty()
+}
+
+priv fn subagent_details(agent_kind: str, read_only: bool, model: wire.Model, turns: u64, tool_calls: u64) -> str {
+    let w = std.json.Writer.new()
+    w.object() { mut w =>
+        w.field_str("agent", agent_kind)
+        w.field_bool("readOnly", read_only)
+        w.field_u64("turns", turns)
+        w.field_u64("toolCalls", tool_calls)
+        w.field_str("model", "${model.provider}/${model.id}")
+    }
+    w.finish()
 }

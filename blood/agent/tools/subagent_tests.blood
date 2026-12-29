@@ -141,21 +141,172 @@ priv fn task_result(stage: Stage) -> wire.ToolResult fails { NotFound } {
     fail NotFound {}
 }
 
+priv layer NoApproval: Approver {
+    fn ask(call: wire.ToolCall, access: wire.Access) -> Option<str> { .None }
+    fn done(ticket: str) {}
+}
+
+priv fn routed_task(cfg: SubagentConfig, agent_kind: str) -> wire.ToolOutcome
+    needs { wire.Toolbox, Host, wire.Provider, wire.Abort, Pause, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let call = wire.ToolCall { id: "t1", name: TASK_TOOL_NAME, args: "{\"prompt\":\"inspect\",\"agent\":\"$agent_kind\"}" }
+    provide { NoApproval, AgentToolbox(.Build, cfg.clone()) } {
+        wire.Toolbox.run(call, wire.ToolContext {}, { _ => })
+    }
+}
+
+priv fn routed_model(provider: str, id: str, map: str) -> wire.Model {
+    let m = test_model()
+    m.provider = provider.clone()
+    m.id = id.clone()
+    m.reasoning = true
+    m.thinking_map = map.clone()
+    m
+}
+
 // #7
-test "task stops at MAX_SUBAGENT_TURNS" {
+test "task summarizes on a tool-free final turn after MAX_SUBAGENT_TURNS" {
     let replies: Vec<wire.AssistantMessage> = [
         call_tool("t1", "task", "{\"prompt\":\"loop forever\",\"agent\":\"explore\"}"),
     ]
-    for i in 0..20 { replies.push(call_tool("r$i", "read", "{}")) }
+    for i in 0..MAX_SUBAGENT_TURNS { replies.push(call_tool("r$i", "read", "{}")) }
+    replies.push(reply("Summary: /w/src/a.blood"))
     replies.push(reply("parent done"))
     let s = served(Stage { specs: mixed_specs(), replies }, test_setup(), [.Prompt { text: "go", images: [] }])
-    // The child stops after MAX_SUBAGENT_TURNS turns even though 20 replies were queued.
     let result = task_result(s.stage)?
     assert result.details.contains("\"turns\":15") && result.details.contains("\"toolCalls\":15")
+    assert result.details.contains("\"model\":\"p/m\"")
     assert !result.is_error
-    assert content_text(result.content, "\n").ends_with("Stopped after 15 turns before it was finished.")
-    // Verify the parent resumed and consumed the remaining 5 queued read replies (r15..r19).
-    assert s.stage.ran.len() == 20
+    assert content_text(result.content, "\n") == "Summary: /w/src/a.blood\n\nStopped after 15 turns before it was finished."
+    assert s.stage.ran.len() == 15
+    assert s.stage.requests.len() == 18
+    let summary = s.stage.requests[16].clone()
+    assert summary.tools.is_empty()
+    let saw_history = false
+    let last_text = ""
+    for m in summary.messages {
+        if m is .ToolResult(r) && r.call_id == "r0" { saw_history = true }
+        if m is .User { content, .. } { last_text = content_text(content, "") }
+        if m is .Assistant(_) { last_text = "" }
+    }
+    assert saw_history
+    assert last_text == "Turn limit reached. Summarize what you found so far with exact file paths, without calling any tools."
+}
+
+// #7
+test "task does not summarize after an abort at MAX_SUBAGENT_TURNS" {
+    let replies: Vec<wire.AssistantMessage> = []
+    for i in 0..14 { replies.push(call_tool("r$i", "read", "{}")) }
+    replies.push(call_tool("r14", "bgrep", "{}"))
+    let shared = std.sync.Shared.new_mutex(Stage { specs: mixed_specs(), replies, abort_after: "bgrep" })
+    defer std.sync.Shared.release_mutex(move shared)
+    let outcome = provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic } {
+        provide { FakeProvider(shared), FakeTools(shared), FakeHost(shared) } {
+            routed_task(SubagentConfig { cwd: "/w", model: test_model() }, "explore")
+        }
+    }
+    let stage = std.sync.Shared.with_mutex(shared) { mut s => s.clone() }
+    assert outcome.is_error
+    assert content_text(outcome.content, "\n").ends_with("Stopped after 15 turns before it was finished.")
+    assert stage.requests.len() == 15
+    assert stage.ran.len() == MAX_SUBAGENT_TURNS
+}
+
+test "task keeps the earlier end when the summary fails" {
+    let blank = reply("  \n")
+    let failed = reply("partial error")
+    failed.stop = .Error
+    failed.error = .Some("summary failed")
+    let aborted = reply("partial abort")
+    aborted.stop = .Aborted
+    for summary in [blank, failed, aborted] {
+        let replies: Vec<wire.AssistantMessage> = [call_tool("t1", "task", r#"{"prompt":"inspect","agent":"general"}"#)]
+        for i in 0..14 { replies.push(call_tool("r$i", "read", "{}")) }
+        let last = call_tool("r14", "read", "{}")
+        last.content.push(.Text { text: "Checking one more file." })
+        replies.push(last)
+        replies.push(summary.clone())
+        replies.push(reply("parent done"))
+        let s = served(Stage { specs: mixed_specs(), replies }, test_setup(), [.Prompt { text: "go", images: [] }])
+        assert s.stage.requests.len() == 18 && s.stage.requests[16].tools.is_empty()
+        let result = task_result(s.stage)?
+        assert !result.is_error
+        assert content_text(result.content, "\n") == "Checking one more file.\n\nStopped after 15 turns before it was finished."
+    }
+}
+
+test "task compacts a full context before the salvage turn" {
+    let replies: Vec<wire.AssistantMessage> = []
+    for i in 0..14 { replies.push(call_tool("r$i", "read", "{}")) }
+    let huge = std.text.repeat("x", 90000)
+    replies.push(call_tool("r14", "read", "{\"x\":\"$huge\"}"))
+    replies.push(reply("Compaction summary"))
+    replies.push(reply("Summary after compact"))
+    let small = routed_model("p", "m", "{}")
+    small.context_window = 30000
+    let cfg = SubagentConfig { cwd: "/w", model: small }
+    let shared = std.sync.Shared.new_mutex(Stage { specs: mixed_specs(), replies })
+    defer std.sync.Shared.release_mutex(move shared)
+    let outcome = provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic } {
+        provide { FakeProvider(shared), FakeTools(shared), FakeHost(shared) } {
+            routed_task(cfg, "explore")
+        }
+    }
+    let stage = std.sync.Shared.with_mutex(shared) { mut s => s.clone() }
+    assert stage.requests.len() == 17
+    assert stage.requests[15].system == SUMMARY_SYSTEM
+    assert stage.requests[16].tools.is_empty()
+    assert !outcome.is_error
+    assert content_text(outcome.content, "\n") == "Summary after compact\n\nStopped after 15 turns before it was finished."
+}
+
+test "task routes explore and general models, clamps thinking, and falls back to the parent" {
+    let parent = routed_model("p", "m", "{}")
+    let explore_model = routed_model("p", "fast", "{}")
+    let general_model = routed_model("p", "full", r#"{"minimal":null,"low":null,"medium":null}"#)
+    let cfg = SubagentConfig {
+        cwd: "/w",
+        model: parent.clone(),
+        thinking: .Low,
+        explore_model: .Some(explore_model),
+        general_model: .Some(general_model),
+        explore_thinking: .Some(.High),
+    }
+    let narrow = SubagentConfig {
+        cwd: "/w",
+        model: parent.clone(),
+        thinking: .Low,
+        explore_model: .Some(routed_model("p", "small", r#"{"minimal":null,"medium":null,"high":null}"#)),
+        explore_thinking: .Some(.High),
+    }
+    let fallback = SubagentConfig { cwd: "/w", model: parent.clone(), thinking: .High }
+    assert fallback.explore_model is .None && fallback.general_model is .None && fallback.explore_thinking is .None
+    let shared = std.sync.Shared.new_mutex(Stage {
+        specs: mixed_specs(),
+        replies: [reply("ok"), reply("ok"), reply("ok"), reply("ok"), reply("ok")],
+    })
+    defer std.sync.Shared.release_mutex(move shared)
+    let outcomes: Vec<wire.ToolOutcome> = []
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic } {
+        provide { FakeProvider(shared), FakeTools(shared), FakeHost(shared) } {
+            outcomes.push(routed_task(cfg, "explore"))
+            outcomes.push(routed_task(cfg, "general"))
+            outcomes.push(routed_task(narrow, "explore"))
+            outcomes.push(routed_task(fallback, "explore"))
+            outcomes.push(routed_task(fallback, "general"))
+        }
+    }
+    let stage = std.sync.Shared.with_mutex(shared) { mut s => s.clone() }
+    assert stage.requests.len() == 5
+    assert stage.requests[0].model.provider == "p" && stage.requests[0].model.id == "fast"
+    assert stage.requests[0].thinking == .High
+    assert outcomes[0].details.contains("\"model\":\"p/fast\"")
+    assert stage.requests[1].model.provider == "p" && stage.requests[1].model.id == "full"
+    assert stage.requests[1].thinking == .High
+    assert outcomes[1].details.contains("\"model\":\"p/full\"")
+    assert stage.requests[2].model.id == "small" && stage.requests[2].thinking == .Low
+    assert stage.requests[3].model.id == "m" && stage.requests[3].thinking == .High
+    assert stage.requests[4].model.id == "m" && stage.requests[4].thinking == .High
+    assert outcomes[4].details.contains("\"model\":\"p/m\"")
 }
 
 // #7

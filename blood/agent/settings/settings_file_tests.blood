@@ -19,6 +19,9 @@ test "every kind of setting is checked" {
         ("skills", "[\"a\"]", "[1]"), ("selfUpdateCommand", "[\"x\"]", "[]"), ("packages", "[\"a\",{\"source\":\"b\",\"skills\":[]}]", "[{}]"),
         ("modelThinkingLevels", "{\"p/m.1\":\"high\"}", "{\"p/m\":\"huge\"}"),
         ("compaction.modelOverrides", "{\"p/m\":{\"reserveTokens\":1}}", "{\"p/m\":1}"), ("retry", "{\"enabled\":false,\"later\":1}", "{\"enabled\":1}"),
+        ("compaction.model", "\"p/m\"", "1"), ("compaction.thinking", "\"xhigh\"", "\"max\""),
+        ("subagents.exploreModel", "\"p/m\"", "[]"), ("subagents.exploreThinking", "\"medium\"", "\"huge\""),
+        ("subagents.generalModel", "\"p/m\"", "true"), ("subagents", "{\"exploreModel\":\"p/m\"}", "[]"),
     ]
     for (key, good, bad) in cases {
         assert problem_of(key, good) == "ok"
@@ -26,6 +29,19 @@ test "every kind of setting is checked" {
     }
     assert problem_of("nonsense", "1") == "Unknown setting: nonsense"
     assert problem_of("transport", "1") == "transport must be one of auto, sse, websocket, websocket-cached"
+}
+
+test "compaction and subagent model settings are read" {
+    let plain = settings_from("{}", "{}")
+    assert plain.compaction_model is .None && plain.compaction_thinking == .Low
+    assert settings_from(r#"{"compaction":{"thinking":"max"}}"#, "{}").compaction_thinking == .Low
+    assert plain.explore_model is .None && plain.explore_thinking is .None && plain.general_model is .None
+    let set = settings_from(r#"{"defaultThinkingLevel":"xhigh","compaction":{"model":" p/two ","thinking":"high"},"subagents":{"exploreModel":"p/one","exploreThinking":"medium","generalModel":"p/three"}}"#, "{}")
+    assert set.compaction_model == .Some("p/two") && set.compaction_thinking == .High
+    assert set.explore_model == .Some("p/one") && set.explore_thinking is .Some(.Medium) && set.general_model == .Some("p/three")
+    // An unknown level falls back to the default, and an empty model name is no model.
+    let bad = settings_from(r#"{"compaction":{"model":"","thinking":"huge"},"subagents":{"exploreThinking":"huge"}}"#, "{}")
+    assert bad.compaction_model is .None && bad.compaction_thinking == .Low && bad.explore_thinking is .None
 }
 
 test "a change keeps the other keys, their order and unknown ones" {

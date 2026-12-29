@@ -2,7 +2,7 @@
 namespace agent
 
 /// Changes one setting, saves it and applies it to this session.
-priv fn change_setting(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, key: str, value: str, project: bool) needs { Host, Pause, std.sys.Clock, std.sys.Fs } {
+priv fn change_setting(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, key: str, value: str, project: bool) needs { Host, wire.Provider, Pause, std.sys.Clock, std.sys.Fs } {
     if save_setting(e, key, value, project) { refresh_settings(mut e, desk) }
     Host.emit(settings_event(e.setup.settings))
 }
@@ -22,7 +22,7 @@ priv fn refuse(text: str) -> bool needs { Host } {
 }
 
 // Reads both files again. Returns false if the trust file is damaged, and then nothing changes.
-priv fn refresh_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> bool needs { Host, std.sys.Fs } {
+priv fn refresh_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> bool needs { Host, wire.Provider, std.sys.Fs } {
     let notices: Vec<str> = []
     let read = try e.setup.sources.load_settings(e.setup.cwd, mut notices)
     match move read {
@@ -37,7 +37,7 @@ priv fn refresh_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Des
 }
 
 // What the user switched for this run stays, unless that very setting changed.
-priv fn apply_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, next: Settings) {
+priv fn apply_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, next: Settings) needs { Host, wire.Provider } {
     let old = e.setup.settings.clone()
     let retrying = e.core.retry.enabled
     e.core.retry = next.retry
@@ -51,10 +51,11 @@ priv fn apply_settings(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>
         if next.steering_all != old.steering_all { next.steering_all } else { steering_all },
         if next.follow_up_all != old.follow_up_all { next.follow_up_all } else { follow_up_all })
     e.setup.settings = next.clone()
+    refresh_models(mut e, false)
 }
 
 /// Reads settings and resources again and tells the front end about all of them.
-priv fn reload(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { Host, std.sys.Fs } {
+priv fn reload(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { Host, wire.Provider, std.sys.Fs } {
     if !refresh_settings(mut e, desk) { return }
     let notices: Vec<str> = []
     let found = e.setup.sources.load(e.setup.settings, e.setup.cwd, e.setup.trusted, mut notices)
@@ -78,7 +79,7 @@ priv fn slash_commands(setup: Setup) -> wire.Event {
 }
 
 /// Decides trust for the project, for this run or for good, and loads what that allows.
-priv fn decide_trust(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, trusted: bool, remember: bool) needs { Host, Pause, std.sys.Clock, std.sys.Fs } {
+priv fn decide_trust(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, trusted: bool, remember: bool) needs { Host, wire.Provider, Pause, std.sys.Clock, std.sys.Fs } {
     if remember {
         let saved = try save_trust(std.path.join(e.setup.sources.agent_dir, "trust.json"), e.setup.cwd, trusted)
         if saved is .Err(err) { complain(err.reason) }
@@ -88,7 +89,7 @@ priv fn decide_trust(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>,
 }
 
 /// Switches a listed resource on or off in the user's or the project's settings.
-priv fn switch_resource(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, kind: str, path: str, on: bool, project: bool) needs { Host, Pause, std.sys.Clock, std.sys.Fs } {
+priv fn switch_resource(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, kind: str, path: str, on: bool, project: bool) needs { Host, wire.Provider, Pause, std.sys.Clock, std.sys.Fs } {
     let key = match kind {
         "skill" => "skills",
         "prompt" => "prompts",
@@ -111,7 +112,7 @@ priv fn switch_resource(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk
 }
 
 /// Keeps the model scope for later sessions. An empty scope removes the setting.
-priv fn save_scope(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, ids: Vec<str>) needs { Host, Pause, std.sys.Clock, std.sys.Fs } {
+priv fn save_scope(mut e: Engine, desk: std.sync.Shared<std.sync.Mutex<Desk>>, ids: Vec<str>) needs { Host, wire.Provider, Pause, std.sys.Clock, std.sys.Fs } {
     let w = std.json.Writer.new()
     w.begin_array()
     for id in ids { w.str(id) }

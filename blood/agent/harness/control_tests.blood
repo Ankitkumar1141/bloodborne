@@ -55,6 +55,31 @@ test "the front end is asked about trust when nobody has decided" {
     assert asked == 1
 }
 
+test "reloading settings resolves model choices and reports unknown ones" {
+    let one = test_model()
+    one.id = "one"
+    let two = test_model()
+    two.id = "two"
+    let shared = std.sync.Shared.new_mutex(Stage { models: [one, two] })
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, FakeProvider(shared), FakeHost(shared) } {
+        put_text("/a/settings.json", "{\"compaction\":{\"model\":\"p/two\",\"thinking\":\"high\"},\"subagents\":{\"exploreModel\":\"p/one\",\"exploreThinking\":\"medium\",\"generalModel\":\"p/gone\"}}")?
+        let setup = control_setup()
+        setup.sources.trust = .Some(false)
+        let e = Engine { setup, core: test_core(), has_model: true, wanted: .Off }
+        let desk = std.sync.Shared.new_mutex(Desk {})
+        defer std.sync.Shared.release_mutex(move desk)
+        reload(mut e, desk)
+        assert e.setup.compaction_model is .Some(m) && m.id == "two"
+        assert e.core.compaction_model is .Some(m) && m.id == "two"
+        assert e.setup.compaction_thinking == .High && e.core.compaction_thinking == .High
+        assert e.setup.explore_model is .Some(m) && m.id == "one"
+        assert e.setup.explore_thinking is .Some(.Medium)
+        assert e.setup.general_model is .None
+        assert std.sync.Shared.with_mutex(shared) { mut s => s.log.clone() }.contains("Unknown model \"p/gone\" in subagents.generalModel. Using the current model.")
+    }
+}
+
 test "a saved model scope is written as a setting" {
     let s = served(Stage {}, control_setup(), [.SetScopedModels { ids: ["p/m"], persist: true }, .GetSettings])
     assert settings_shown(s) == ["{\"enabledModels\":[\"p/m\"]}"] && last_status(s).scoped == ["p/m"]

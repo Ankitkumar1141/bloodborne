@@ -53,7 +53,8 @@ pub fn rule_for(key: str) -> Option<Rule> {
         "extensionChangelogVersions" => .Some(.TextMap),
         "modelThinkingLevels" => .Some(.LevelMap),
         "compaction.modelOverrides" => .Some(.OverrideMap),
-        "compaction" | "branchSummary" | "retry" | "retry.provider" | "terminal" | "images" => .Some(.Group),
+        "compaction.model" | "subagents.exploreModel" | "subagents.generalModel" => .Some(.Text),
+        "compaction" | "branchSummary" | "retry" | "retry.provider" | "terminal" | "images" | "subagents" => .Some(.Group),
         "thinkingBudgets" | "markdown" | "warnings" | "notices" | "codemode" | "acp" => .Some(.Group),
         "acp.autoApproveTools" | "acp.nativeTools" => .Some(.Switch),
         "acp.handshakeTimeoutMs" => .Some(.Number { words: "", whole: false }),
@@ -63,7 +64,8 @@ pub fn rule_for(key: str) -> Option<Rule> {
 
 priv fn word_rule(key: str) -> Option<Rule> {
     let words = match key {
-        "defaultThinkingLevel" => LEVELS,
+        "defaultThinkingLevel" | "subagents.exploreThinking" => LEVELS,
+        "compaction.thinking" => "off minimal low medium high xhigh",
         "transport" => "auto sse websocket websocket-cached",
         "sessionShareDestination" => "auto gist radius",
         "steeringMode" | "followUpMode" => "all one-at-a-time",

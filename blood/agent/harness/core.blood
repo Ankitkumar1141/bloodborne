@@ -14,6 +14,10 @@ pub struct Core {
     pub max_turns: u64 = 0
     pub retry: RetryPolicy = RetryPolicy {}
     pub compaction: CompactionPolicy = CompactionPolicy {}
+    /// The model that summarizes the session; none for the current model.
+    pub compaction_model: Option<wire.Model> = .None
+    /// The level summarization uses.
+    pub compaction_thinking: wire.Thinking = .Low
     /// Failed attempts since the last good response.
     pub attempt: u64 = 0
     /// Whether this prompt already used its one compact-and-retry.

@@ -25,6 +25,16 @@ pub struct Settings {
     pub default_tools: Option<Vec<str>> = .None
     /// The models to cycle through, as patterns; empty for all.
     pub scope: Vec<str> = []
+    /// The `provider/id` model that summarizes the session; none for the current model.
+    pub compaction_model: Option<str> = .None
+    /// The thinking level summarization uses.
+    pub compaction_thinking: wire.Thinking = .Low
+    /// The `provider/id` model an explore subagent uses; none for the current model.
+    pub explore_model: Option<str> = .None
+    /// The thinking level an explore subagent uses; none for the parent's level.
+    pub explore_thinking: Option<wire.Thinking> = .None
+    /// The `provider/id` model a general subagent uses; none for the current model.
+    pub general_model: Option<str> = .None
     /// The merged files as JSON, for settings that depend on the model.
     pub raw: str = "{}"
     /// Each file on its own, for lists whose paths start from the file's folder.
@@ -104,6 +114,11 @@ pub fn settings_from(global: str, project: str) -> Settings {
         follow_up_all: (c.str_or("followUpMode", "") ?? "") == "all",
         session_dir: c.opt_str("sessionDir") ?? .None,
         scope: strings_of(c, "enabledModels") ?? [],
+        compaction_model: model_at(raw, "compaction", "model"),
+        compaction_thinking: thinking_at(raw, "compaction", "thinking") ?? .Low,
+        explore_model: model_at(raw, "subagents", "exploreModel"),
+        explore_thinking: thinking_at(raw, "subagents", "exploreThinking"),
+        general_model: model_at(raw, "subagents", "generalModel"),
         skill_commands: c.bool_or("enableSkillCommands", true) ?? true,
         resize_images: bool_at(raw, "images", "autoResize", true),
         theme: c.str_or("theme", "") ?? "",
@@ -150,6 +165,23 @@ pub fn Settings.compaction_for(s: Settings, provider: str, id: str, window: u64)
         }
     }
     policy
+}
+
+// A model name inside a group, trimmed. An empty name is no name.
+priv fn model_at(raw: str, group: str, key: str) -> Option<str> {
+    let value = std.json.Cursor.new(part(raw, group)).opt_str(key) ?? .None
+    let .Some(name) = value else { return .None }
+    let trimmed = name.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+}
+
+// A thinking level inside a group, or nothing when it is absent or unknown.
+priv fn thinking_at(raw: str, group: str, key: str) -> Option<wire.Thinking> {
+    let value = std.json.Cursor.new(part(raw, group)).opt_str(key) ?? .None
+    let .Some(name) = value else { return .None }
+    let level = wire.thinking_from(name.trim())
+    if group == "compaction" && level is .Some(.Max) { return .None }
+    level
 }
 
 priv fn provider_num(raw: str, key: str) -> Option<u64> {
