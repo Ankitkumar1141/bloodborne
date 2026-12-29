@@ -64,7 +64,7 @@ priv fn discard_spill(dir: str) needs { std.sys.Fs } {
 }
 
 priv fn curl_config(call: HttpCall, body_file: Option<str>) -> str {
-    let c = std.bytes.Bytes.new()
+    let c = std.bytes.Bytes.with_capacity(call.body.len() + 512)
     c.push_str("silent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\ngloboff\n")
     c.push_str("proto = \"=http,https\"\nconnect-timeout = 30\n")
     put_option(mut c, "request", call.method)
@@ -86,19 +86,26 @@ priv fn curl_config(call: HttpCall, body_file: Option<str>) -> str {
 priv fn put_option(mut c: std.bytes.Bytes, name: str, value: str) {
     c.push_str(name)
     c.push_str(" = \"")
-    for i in 0..value.len() {
-        let b = value.byte(i)
+    let raw: [u8] = value
+    let from: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw[i]
         if b == '\\' || b == '"' {
+            if i > from { c.push_bytes(raw[from..i]) }
             c.push_byte('\\')
             c.push_byte(b)
+            from = i + 1
         } else if b == '\n' {
+            if i > from { c.push_bytes(raw[from..i]) }
             c.push_str("\\n")
+            from = i + 1
         } else if b == '\r' {
+            if i > from { c.push_bytes(raw[from..i]) }
             c.push_str("\\r")
-        } else {
-            c.push_byte(b)
+            from = i + 1
         }
     }
+    if from < raw.len() { c.push_bytes(raw[from..raw.len()]) }
     c.push_str("\"\n")
 }
 

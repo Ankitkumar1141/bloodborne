@@ -29,52 +29,63 @@ priv fn append_said_bounded(mut said: Vec<str>, mut total_bytes: u64, snippet: s
     }
 }
 
+priv const SESSION_SCAN_CHUNK: u64 = 65536
+
 /// What a picker shows for one session file, or nothing if the file is not a session.
-/// For version 3 files, scans lines with a streaming cursor and skips toolResult/image payloads
-/// instead of decoding the entire session into memory.
+/// For version 3 files, streams in 64 KiB chunks with a Pull parser and skips toolResult/image
+/// payloads instead of reading or decoding the entire session into memory.
 pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } {
-    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
-    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
-    let raw: [u8] = text
-    let total = raw.len()
-    let pos: u64 = 0
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(SESSION_SCAN_CHUNK)
+    let file_off: u64 = 0
+    let ended = false
     let header: Option<Header> = .None
-    let after_header: u64 = 0
-    while pos < total {
-        let end = std.bytes.find_byte(raw, pos, total, '\n')
-        let (a, b) = trim_span(raw, pos, end)
-        let next = if end < total { end + 1 } else { total }
-        if a < b && is_json_bytes(raw[a..b]) {
-            let .Ok(h) = try header_from(text[a..b].clone(), path) else { return .None }
-            header = .Some(h)
-            after_header = next
-            break
-        }
-        pos = next
-    }
-    let .Some(h) = header else { return .None }
-    if h.version < FORMAT_VERSION { return session_info_legacy(path) }
     let info = wire.SessionInfo {
-        path: path.clone(), id: h.id.clone(), cwd: h.cwd.clone(), name: .None,
-        modified_ms: h.at_ms, parent: h.parent_session.clone(),
+        path: path.clone(), id: "", cwd: "", name: .None, modified_ms: 0, parent: .None,
     }
     let newest: u64 = 0
     let said: Vec<str> = []
     let said_bytes: u64 = 0
     let cached_ts: str = ""
     let cached_ms: u64 = 0
-    pos = after_header
-    while pos < total {
-        let end = std.bytes.find_byte(raw, pos, total, '\n')
-        let (a, b) = trim_span(raw, pos, end)
-        if a < b && raw[a] == '{' && raw[b - 1] == '}' {
-            if (try scan_session_info_line(raw[a..b], mut info, mut newest, mut said, mut said_bytes, mut cached_ts, mut cached_ms)).is_err() {
-                pos = if end < total { end + 1 } else { total }
-                continue
-            }
+    loop {
+        if !ended {
+            let got = std.sys.Fs.read_at(fd, file_off, SESSION_SCAN_CHUNK, mut buf) ?? 0
+            file_off += got
+            if got == 0 { ended = true }
         }
-        pos = if end < total { end + 1 } else { total }
+        let raw = buf.view_of()
+        let total = raw.len()
+        let pos: u64 = 0
+        while pos < total {
+            let end = std.bytes.find_byte(raw, pos, total, '\n')
+            if end == total && !ended { break }
+            let (a, b) = trim_span(raw, pos, end)
+            let next = if end < total { end + 1 } else { total }
+            if header is .None {
+                if a < b && is_json_bytes(raw[a..b]) {
+                    let hline = std.text.from_utf8_lossy(raw[a..b])
+                    let .Ok(h) = try header_from(hline, path) else { return .None }
+                    if h.version < FORMAT_VERSION { return session_info_legacy(path) }
+                    info.id = h.id.clone()
+                    info.cwd = h.cwd.clone()
+                    info.modified_ms = h.at_ms
+                    info.parent = h.parent_session.clone()
+                    header = .Some(h)
+                }
+            } else if a < b && raw[a] == '{' && raw[b - 1] == '}' {
+                if (try scan_session_info_line(raw[a..b], mut info, mut newest, mut said, mut said_bytes, mut cached_ts, mut cached_ms)).is_err() {
+                    pos = next
+                    continue
+                }
+            }
+            pos = next
+        }
+        if pos > 0 { buf.consume(pos) }
+        if ended { break }
     }
+    if header is .None { return .None }
     if newest > 0 { info.modified_ms = newest }
     if info.first_prompt.is_empty() { info.first_prompt = NO_MESSAGES }
     info.text = std.text.join(said, " ")

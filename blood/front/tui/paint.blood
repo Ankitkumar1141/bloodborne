@@ -64,24 +64,26 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, no
     let left_pad: str = if margin > 0 { " ".repeat(margin) } else { "" }
     let right_pad: str = if right < full { " ".repeat(full - right) } else { "" }
     let fill_pad: str = if inner > 0 { " ".repeat(inner) } else { "" }
+    let top_edge: str = if soft && inner > 0 { "▄".repeat(inner) } else { "" }
+    let bot_edge: str = if soft && inner > 0 { "▀".repeat(inner) } else { "" }
     for row in 0..frame.rows.len() {
         let bg = frame.rows[row].bg
-        let half: str = match frame.rows[row].edge {
+        let edge_str: str = match frame.rows[row].edge {
             .None => "",
             .Top { surface } => {
                 bg = surface
-                "▄"
+                top_edge
             }
             .Bottom { surface } => {
                 bg = surface
-                "▀"
+                bot_edge
             }
         }
         if margin > 0 {
             let _ = terminal.put_str_clipped(mut grid, 0, row, margin, left_pad, page)
         }
-        if soft && !half.is_empty() && theme.color(bg) != .Default {
-            let _ = terminal.put_str_clipped(mut grid, margin, row, inner, half.repeat(inner), style_of(theme, bg, .Plain, 0))
+        if soft && !edge_str.is_empty() && theme.color(bg) != .Default {
+            let _ = terminal.put_str_clipped(mut grid, margin, row, inner, edge_str, style_of(theme, bg, .Plain, 0))
             if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, right_pad, page) }
             continue
         }

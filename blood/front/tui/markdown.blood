@@ -205,7 +205,7 @@ priv fn code_block(mut out: Writer, info: str, code: str) {
     if !language.is_empty() { put(mut out, [Span { text: language.clone(), color: .MdCodeBlockBorder }]) }
     let body: str = code.clone()
     if body.ends_with("\n") { body = body[..body.len() - 1].clone() }
-    for source in highlight(body, language, .MdCodeBlock) {
+    for source in highlight_safe(body, language, .MdCodeBlock) {
         let spans: Vec<Span> = [Span { text: "  " }]
         for span in source.spans { spans.push(span.clone()) }
         put(mut out, spans)

@@ -5,8 +5,10 @@ namespace ai
 pub struct ReasoningState {
     /// The delta member the reasoning text last came in.
     pub field: str = "",
-    /// OpenRouter `reasoning_details` entries: member name to JSON.
+    /// OpenRouter `reasoning_details` entries: member name to JSON (excluding payload text).
     pub details: Vec<Map<str, str>> = [],
+    /// Raw unquoted `(field_name, text)` payload accumulated per `details` entry to avoid O(N^2) re-quoting.
+    pub payloads: Vec<(str, str)> = [],
 }
 
 /// Applies one chunk.
@@ -34,7 +36,10 @@ pub fn completions_end(mut d: Decoder, mut out: Vec<wire.Delta>) {
 pub fn sign_reasoning(mut content: Vec<wire.Block>, state: ReasoningState) {
     let signature = if !state.details.is_empty() {
         let entries: Vec<str> = []
-        for detail in state.details { entries.push(object_text(detail)) }
+        for i in 0..state.details.len() {
+            let payload = if i < state.payloads.len() { state.payloads[i].clone() } else { ("", "") }
+            entries.push(object_text(state.details[i], payload))
+        }
         "[${std.text.join(entries, ",")}]"
     } else {
         return
@@ -48,9 +53,12 @@ pub fn sign_reasoning(mut content: Vec<wire.Block>, state: ReasoningState) {
     }
 }
 
-priv fn object_text(members: Map<str, str>) -> str {
+priv fn object_text(members: Map<str, str>, payload: (str, str)) -> str {
     let parts: Vec<str> = []
-    for (name, json) in members.entries() { parts.push("${quoted(name)}:$json") }
+    for (name, json) in members.entries() {
+        let val = if !payload.0.is_empty() && name == payload.0 { quoted(payload.1) } else { json.clone() }
+        parts.push("${quoted(name)}:$val")
+    }
     "{${std.text.join(parts, ",")}}"
 }
 
@@ -177,21 +185,32 @@ priv fn add_detail(mut d: Decoder, entry: std.json.Value) {
     let signature_only = kind.is_empty() && word(entry, "type", "") == "reasoning.text" && !word(entry, "signature", "").is_empty()
     if kind.is_empty() && !signature_only { return }
     let _ = thinking_of(mut d, "")
-    let detail = members_of(entry)
-    if signature_only { detail.insert("text", "\"\"") }
     let payload = if signature_only || kind == "reasoning.text" { "text" } else if kind == "reasoning.summary" { "summary" } else { "" }
+    let detail = members_of(entry, payload)
+    if signature_only { detail.insert("text", "\"\"") }
+    let raw_payload = if signature_only { "" } else if !payload.is_empty() { word(entry, payload, "") } else { "" }
     let n = d.reasoning.details.len()
     if n > 0 && !payload.is_empty() && continues(d.reasoning.details[n - 1], detail) {
-        join_detail(mut d.reasoning.details[n - 1], detail, payload)
+        if !raw_payload.is_empty() {
+            let prev = d.reasoning.payloads[n - 1].clone()
+            let joined = prev.1
+            joined.push(raw_payload)
+            d.reasoning.payloads[n - 1] = (prev.0, joined)
+        }
+        merge_detail_meta(mut d.reasoning.details[n - 1], detail)
     } else {
         d.reasoning.details.push(detail)
+        d.reasoning.payloads.push((payload.clone(), raw_payload))
     }
 }
 
-priv fn members_of(entry: std.json.Value) -> Map<str, str> {
+priv fn members_of(entry: std.json.Value, skip_key: str) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
     let std.json.Value.Object { keys, values } = entry.clone() else { return out }
-    for i in 0..keys.len() { out.insert(keys[i].clone(), values[i].encode()) }
+    for i in 0..keys.len() {
+        let val = if !skip_key.is_empty() && keys[i] == skip_key { "\"\"" } else { values[i].encode() }
+        out.insert(keys[i].clone(), val)
+    }
     out
 }
 
@@ -208,13 +227,7 @@ priv fn continues(last: Map<str, str>, next: Map<str, str>) -> bool {
     a.is_empty() || b.is_empty() || a == b
 }
 
-priv fn string_of(json: str) -> str {
-    word(settings("{\"v\":${if json.is_empty() { "null" } else { json }}}"), "v", "")
-}
-
-priv fn join_detail(mut last: Map<str, str>, next: Map<str, str>, payload: str) {
-    let joined = "${string_of(member(last, payload))}${string_of(member(next, payload))}"
-    last.insert(payload.clone(), quoted(joined))
+priv fn merge_detail_meta(mut last: Map<str, str>, next: Map<str, str>) {
     for name in ["id", "format", "index", "signature"] {
         let value = member(next, name)
         if !value.is_empty() && member(last, name).is_empty() { last.insert(name.clone(), value) }

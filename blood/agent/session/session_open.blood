@@ -16,16 +16,18 @@ priv fn first_json_line(path: str) -> Option<str> needs { std.sys.Fs } {
     defer std.sys.Fs.close_quiet(move fd)
     let held = std.bytes.Bytes.new()
     let from: u64 = 0
+    let scan_at: u64 = 0
     let ended = false
     while !ended && held.len() < HEADER_LIMIT {
         let got = std.sys.Fs.read_at(fd, held.len(), HEADER_CHUNK, mut held) ?? 0
         ended = got == 0
         let bytes = held.view_of()
-        for i in from..bytes.len() {
+        for i in scan_at..bytes.len() {
             if bytes[i] != '\n' { continue }
             if json_line(bytes[from..i]) is .Some(line) { return .Some(line.clone()) }
             from = i + 1
         }
+        scan_at = bytes.len()
     }
     if !ended { return .None }
     let bytes = held.view_of()
@@ -33,8 +35,8 @@ priv fn first_json_line(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn json_line(bytes: [u8]) -> Option<str> {
-    let line: str = std.text.from_utf8_lossy(bytes).trim().clone()
-    if (try std.json.Value.parse(line)).is_ok() { .Some(line) } else { .None }
+    let (a, b) = trim_span(bytes, 0, bytes.len())
+    if a < b && is_json_bytes(bytes[a..b]) { .Some(std.text.from_utf8_lossy(bytes[a..b])) } else { .None }
 }
 
 /// Opens `path` as `--session` does. A missing file becomes a new session there, an empty one gets a

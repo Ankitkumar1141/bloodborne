@@ -4,6 +4,8 @@ namespace tools
 
 // Twice what is shown, so whole lines are left after the partial first one is dropped.
 priv const ROLLING_BYTES: u64 = 102400
+// Flush buffered overflow chunks in 64 KiB batches instead of reopening the temp file per read.
+priv const OVERFLOW_FLUSH_BYTES: u64 = 65536
 
 /// Output received so far.
 pub struct Capture {
@@ -44,11 +46,11 @@ pub fn take_output(mut c: Capture, data: [u8]) needs { std.sys.Fs, std.sys.Rando
         }
         add_text(mut c, text)
     }
+    c.raw.push_bytes(data)
     if c.file != "" {
-        append_file(mut c, data)
-    } else {
-        c.raw.push_bytes(data)
-        if overflows(c) { save_full_output(mut c) }
+        if c.raw.len() >= OVERFLOW_FLUSH_BYTES { flush_overflow(mut c) }
+    } else if overflows(c) {
+        save_full_output(mut c)
     }
 }
 
@@ -59,7 +61,11 @@ pub fn end_output(mut c: Capture) needs { std.sys.Fs, std.sys.Random } {
         c.pending.clear()
         add_text(mut c, text)
     }
-    if c.file == "" && overflows(c) { save_full_output(mut c) }
+    if c.file != "" {
+        if c.raw.len() > 0 { flush_overflow(mut c) }
+    } else if overflows(c) {
+        save_full_output(mut c)
+    }
 }
 
 /// Lines so far, counting an unfinished last one.
@@ -84,7 +90,10 @@ pub fn Capture.shown(c: Capture) -> Truncation {
 
 /// Saves everything received to the temp file, if that has not happened yet.
 pub fn save_full_output(mut c: Capture) needs { std.sys.Fs, std.sys.Random } {
-    if c.file != "" { return }
+    if c.file != "" {
+        if c.raw.len() > 0 { flush_overflow(mut c) }
+        return
+    }
     let name = random_hex(8)
     c.file = "${c.tmp_dir}/${c.prefix}-$name.log"
     // Output can carry private data, so only the user may read it. CreateNew never follows a link.
@@ -115,6 +124,14 @@ pub fn random_hex(bytes: u64) -> str needs { std.sys.Random } {
 
 priv fn overflows(c: Capture) -> bool {
     c.raw_bytes > MAX_BYTES || c.text_bytes > MAX_BYTES || c.total_lines() > MAX_LINES
+}
+
+priv fn flush_overflow(mut c: Capture) needs { std.sys.Fs } {
+    if c.raw.len() == 0 { return }
+    let pending = std.mem.replace(mut c.raw, std.bytes.Bytes.new())
+    append_file(mut c, pending.view_of())
+    pending.clear()
+    c.raw = pending
 }
 
 priv fn append_file(mut c: Capture, data: [u8]) needs { std.sys.Fs } {

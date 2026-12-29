@@ -3,11 +3,17 @@ namespace front
 
 /// Highlights whole code, one line per source line. Unknown languages stay in `base`.
 pub fn highlight(code: str, language: str, base: Tok) -> Vec<Line> {
+    highlight_safe(safe(code), language, base)
+}
+
+/// Highlights code already sanitized with `safe()`, reusing the span buffer across lines.
+pub fn highlight_safe(code: str, language: str, base: Tok) -> Vec<Line> {
     let lexer = syntax.start(language)
     let lines: Vec<Line> = []
-    for source in std.text.split(safe(code), "\n") {
+    let spans: Vec<syntax.Span> = []
+    for source in std.text.split(code, "\n") {
         let text = source.clone()
-        let spans: Vec<syntax.Span> = []
+        spans.clear()
         syntax.lex_line(mut lexer, text, mut spans)
         let out = Line {}
         let at: u64 = 0

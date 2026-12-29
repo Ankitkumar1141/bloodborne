@@ -66,13 +66,15 @@ priv fn one_decimal(value: u64, unit: u64) -> str {
 
 /// The first lines of `text` that fit, never a partial line.
 pub fn truncate_head(text: str, max_lines: u64, max_bytes: u64) -> Truncation {
-    let starts = line_starts(text)
-    let total = starts.len()
-    let bytes = text.len
+    let raw: [u8] = text
+    let bytes = raw.len()
+    let total: u64 = if bytes == 0 { 0u64 } else { std.bytes.count_byte(raw[0u64..bytes - 1], '\n') + 1 }
     if total <= max_lines && bytes <= max_bytes {
         return whole_text(text, total, max_lines, max_bytes)
     }
-    if total > 0 && line_len(text, starts, 0) > max_bytes {
+    let content_end: u64 = if bytes > 0 && raw[bytes - 1] == '\n' { bytes - 1 } else { bytes }
+    let first_end = std.bytes.find_byte(raw, 0u64, content_end, '\n')
+    if total > 0 && first_end > max_bytes {
         return Truncation {
             content: "", by: "bytes", total_lines: total, total_bytes: bytes, output_lines: 0,
             output_bytes: 0, first_line_too_long: true, max_lines, max_bytes,
@@ -80,17 +82,22 @@ pub fn truncate_head(text: str, max_lines: u64, max_bytes: u64) -> Truncation {
     }
     let kept: u64 = 0
     let used: u64 = 0
+    let pos: u64 = 0
+    let kept_end: u64 = 0
     let by = "lines"
     while kept < total && kept < max_lines {
-        let extra = line_len(text, starts, kept) + if kept > 0 { 1u64 } else { 0u64 }
+        let end = std.bytes.find_byte(raw, pos, content_end, '\n')
+        let extra = (end - pos) + if kept > 0 { 1u64 } else { 0u64 }
         if used + extra > max_bytes {
             by = "bytes"
             break
         }
         used += extra
         kept += 1
+        kept_end = end
+        pos = if end < content_end { end + 1 } else { content_end }
     }
-    let content = if kept == 0 { "" } else { text[0u64..line_end(text, starts, kept - 1)].clone() }
+    let content = if kept == 0 { "" } else { text[0u64..kept_end].clone() }
     Truncation {
         content, by, total_lines: total, total_bytes: bytes, output_lines: kept, output_bytes: used,
         max_lines, max_bytes,
@@ -99,25 +106,29 @@ pub fn truncate_head(text: str, max_lines: u64, max_bytes: u64) -> Truncation {
 
 /// The last lines of `text` that fit. One over-long line at the end is cut to its last bytes.
 pub fn truncate_tail(text: str, max_lines: u64, max_bytes: u64) -> Truncation {
-    let starts = line_starts(text)
-    let total = starts.len()
-    let bytes = text.len
+    let raw: [u8] = text
+    let bytes = raw.len()
+    let total: u64 = if bytes == 0 { 0u64 } else { std.bytes.count_byte(raw[0u64..bytes - 1], '\n') + 1 }
     if total <= max_lines && bytes <= max_bytes {
         return whole_text(text, total, max_lines, max_bytes)
     }
-    let first = total
+    let content_end: u64 = if bytes > 0 && raw[bytes - 1] == '\n' { bytes - 1 } else { bytes }
+    let kept: u64 = 0
     let used: u64 = 0
+    let cur_end = content_end
+    let first_start = content_end
     let by = "lines"
     let blank = true
     let partial: Option<str> = .None
-    while first > 0 && total - first < max_lines {
-        let i = first - 1
-        let kept = total - first
-        let extra = line_len(text, starts, i) + if kept > 0 { 1u64 } else { 0u64 }
+    while kept < total && kept < max_lines {
+        let cur_start = cur_end
+        while cur_start > 0 && raw[cur_start - 1] != '\n' { cur_start -= 1 }
+        let line_len = cur_end - cur_start
+        let extra = line_len + if kept > 0 { 1u64 } else { 0u64 }
         if used + extra > max_bytes {
             by = "bytes"
             // Show the end of this line when nothing else was kept, or only blank lines were.
-            let line = text[starts[i]..line_end(text, starts, i)].clone()
+            let line = text[cur_start..cur_end].clone()
             if kept == 0 {
                 partial = .Some(utf8_tail(line, max_bytes))
             } else if line.trim() != "" && blank && used + 1 < max_bytes {
@@ -125,12 +136,14 @@ pub fn truncate_tail(text: str, max_lines: u64, max_bytes: u64) -> Truncation {
             }
             break
         }
-        if text[starts[i]..line_end(text, starts, i)].trim() != "" { blank = false }
+        if text[cur_start..cur_end].trim() != "" { blank = false }
         used += extra
-        first = i
+        kept += 1
+        first_start = cur_start
+        if cur_start == 0 { break }
+        cur_end = cur_start - 1
     }
-    let kept = total - first
-    let rest = if kept == 0 { "" } else { text[starts[first]..line_end(text, starts, total - 1)].clone() }
+    let rest = if kept == 0 { "" } else { text[first_start..content_end].clone() }
     let .Some(end_of_line) = partial else {
         return Truncation {
             content: rest, by, total_lines: total, total_bytes: bytes, output_lines: kept,
@@ -166,26 +179,6 @@ priv fn whole_text(text: str, total: u64, max_lines: u64, max_bytes: u64) -> Tru
         content: text.clone(), by: "", total_lines: total, total_bytes: text.len,
         output_lines: total, output_bytes: text.len, max_lines, max_bytes,
     }
-}
-
-// Where each counted line starts. A final newline does not open another line.
-priv fn line_starts(text: str) -> Vec<u64> {
-    let starts: Vec<u64> = []
-    if text.len == 0 { return starts }
-    starts.push(0)
-    for i in 0u64..text.len - 1 {
-        if text.byte(i) == '\n' { starts.push(i + 1) }
-    }
-    starts
-}
-
-priv fn line_end(text: str, starts: Vec<u64>, i: u64) -> u64 {
-    if i + 1 < starts.len() { return starts[i + 1] - 1 }
-    if text.byte(text.len - 1) == '\n' { text.len - 1 } else { text.len }
-}
-
-priv fn line_len(text: str, starts: Vec<u64>, i: u64) -> u64 {
-    line_end(text, starts, i) - starts[i]
 }
 
 // The last `max_bytes` bytes of `line`, starting on a character.
