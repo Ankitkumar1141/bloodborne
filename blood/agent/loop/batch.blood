@@ -16,25 +16,33 @@ pub struct Ran {
     pub terminate: bool = false
 }
 
-/// Runs `calls`, one after another if `sequential` or if any of their tools needs that.
+/// Runs `calls` in order: contiguous runs of parallel calls run together, sequential calls are barriers.
 pub fn run_tools(calls: Vec<wire.ToolCall>, sequential: bool, context: wire.ToolContext) -> Batch
     needs { Host, wire.Toolbox, wire.Abort, std.tasks.Tasks, std.sys.Clock } {
     let batch = Batch {}
-    if execution(sequential, any_sequential(calls)) is .Sequential {
-        for c in calls {
+    let parts = segments(parallel_flags(calls), sequential)
+    let at: u64 = 0
+    for part in parts {
+        let n = match part { .Par(n) => n, .Seq(n) => n }
+        let together = match part { .Par(_) => true, .Seq(_) => false } && n > 1
+        if together {
+            let chunk: Vec<wire.ToolCall> = []
+            for i in 0..n { chunk.push(calls[at + i].clone()) }
+            // Every start is shown before any tool runs. Ends are shown as tools finish.
+            for c in chunk { Host.emit(.ToolStart(c.clone())) }
+            let out = std.tasks.par_map(chunk) { c => run_one(c, context) }
+            for r in out {
+                announce(r.result)
+                batch.add(r)
+            }
+        } else {
+            let c = calls[at].clone()
             Host.emit(.ToolStart(c.clone()))
             let r = run_one(c, context)
             announce(r.result)
             batch.add(r)
         }
-        return batch
-    }
-    // Every start is shown before any tool runs. Ends are shown as tools finish.
-    for c in calls { Host.emit(.ToolStart(c.clone())) }
-    let out = std.tasks.par_map(calls) { c => run_one(c, context) }
-    for r in out {
-        announce(r.result)
-        batch.add(r)
+        at += n
     }
     batch
 }
@@ -44,12 +52,17 @@ priv fn Batch.add(mut b: Batch, r: Ran) {
     b.stops.push(r.terminate)
 }
 
-priv fn any_sequential(calls: Vec<wire.ToolCall>) -> bool needs { wire.Toolbox } {
-    for t in wire.Toolbox.specs() {
-        if t.mode == .Parallel { continue }
-        for c in calls { if c.name == t.name { return true } }
+priv fn parallel_flags(calls: Vec<wire.ToolCall>) -> Vec<bool> needs { wire.Toolbox } {
+    let specs = wire.Toolbox.specs()
+    let out: Vec<bool> = []
+    for c in calls {
+        let parallel = true
+        for t in specs {
+            if t.mode != .Parallel && t.name == c.name { parallel = false }
+        }
+        out.push(parallel)
     }
-    false
+    out
 }
 
 /// Answers every call of a response that was cut off, without running any.

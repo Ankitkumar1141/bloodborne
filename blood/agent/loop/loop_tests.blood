@@ -41,6 +41,16 @@ test "sequential tools finish one before the next starts" {
     assert line(s).contains("run a,update a,ran a,result,result.,run b,update b,ran b,result,result.,turn.2")
 }
 
+test "a sequential call splits the parallel calls around it" {
+    let slow = wire.ToolSpec { name: "s", description: "", schema: "{}", access: .Read, mode: .Sequential }
+    let s = play(Stage { replies: [calling(["a", "b", "s", "c", "d"])], specs: [slow] }, false)?
+    assert s.ran.len() == 5
+    assert last_texts(s) == "u:hi|a|r:out a|r:out b|r:out s|r:out c|r:out d"
+    let log = line(s)
+    assert log.contains("run a,run b,")
+    assert log.contains("result,result.,run s,update s,ran s,result,result.,run c,run d,")
+}
+
 test "calls of a truncated response are refused and the turn goes on" {
     let cut = calling(["a", "b"])
     cut.stop = .Length

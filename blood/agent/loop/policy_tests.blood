@@ -138,3 +138,21 @@ test "every A1 table entry has the policy's verdict" {
 }
 
 test "an empty batch wants more" { assert batch_wants_more([]) }
+
+test "a batch splits into parallel runs around sequential barriers" {
+    let want: Vec<Segment> = [.Par(2), .Seq(1), .Par(2)]
+    assert segments([true, true, false, true, true], false) == want
+}
+
+test "global sequential mode makes every call its own sequential segment" {
+    let want: Vec<Segment> = [.Seq(1), .Seq(1), .Seq(1), .Seq(1)]
+    assert segments([true, true, false, true], true) == want
+}
+
+test "a batch partition handles edges and single parallel calls" {
+    let want: Vec<Segment> = [.Seq(1), .Par(1), .Seq(1), .Seq(1), .Par(3), .Seq(1)]
+    assert segments([false, true, false, false, true, true, true, false], false) == want
+    let none: Vec<Segment> = []
+    assert segments([], false) == none
+    assert segments([], true) == none
+}

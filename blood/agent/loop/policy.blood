@@ -66,6 +66,34 @@ pub fn execution(global_sequential: bool, tool_sequential: bool) -> Execution {
     if global_sequential || tool_sequential { .Sequential } else { .Parallel }
 }
 
+/// One run of calls that execute together: a run of parallel calls, or one sequential barrier.
+@derive(Copy, Eq)
+pub enum Segment { Par(u64), Seq(u64) }
+
+/// Splits a batch into maximal runs of parallel calls separated by single sequential calls.
+/// Global sequential mode makes every call its own one-item sequential segment.
+pub fn segments(parallel: [bool], global_sequential: bool) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    if global_sequential {
+        for _ in parallel { out.push(.Seq(1)) }
+        return out
+    }
+    let run: u64 = 0
+    for p in parallel {
+        if p {
+            run += 1
+        } else {
+            if run > 0 {
+                out.push(.Par(run))
+                run = 0
+            }
+            out.push(.Seq(1))
+        }
+    }
+    if run > 0 { out.push(.Par(run)) }
+    out
+}
+
 /// Decides how a tool change reaches the transcript.
 pub fn declaration(pending: Pending, changed: bool) -> Declaration {
     if !changed && !(pending is .Dirty) { return .Keep }
