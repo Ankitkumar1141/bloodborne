@@ -71,7 +71,7 @@ test "a timeout kills the whole group, also after the shell exited" {
         let temp = std.test.TempDir.with_prefix("tools-group")?
         defer std.test.TempDir.close_quiet(move temp)
         let setup = setup_in(temp.path())
-        let chatty = "rm -f ready; (echo tick; echo ok > ready; for i in $$(seq 1 60); do echo tick; sleep 0.05; done; echo done > survived) & while [ ! -f ready ]; do sleep 0.01; done; exit 3"
+        let chatty = "rm -f ready; (echo tick; if command -v python3 >/dev/null 2>&1; then python3 -S -u -c 'import os, time\nos.close(os.open(\"ready\", os.O_CREAT | os.O_WRONLY))\nfor _ in range(300):\n    print(\"tick\", flush=True)\n    time.sleep(0.015)'; else echo ok > ready; i=0; while [ $$i -lt 200 ]; do echo tick; sleep 0.02; i=$$((i+1)); done; fi; echo done > survived) & while [ ! -f ready ]; do sleep 0.01; done; exit 3"
         let w = std.json.Writer.new()
         w.object() { mut w =>
             w.field_str("command", chatty)
