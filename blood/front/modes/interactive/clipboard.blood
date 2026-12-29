@@ -22,8 +22,15 @@ priv enum Picture {
     Unavailable
 }
 
-/// Reads an image through `wl-paste` or `xclip`, else text through those or `xsel`.
+/// Reads an image through `pngpaste` (on macOS), `wl-paste` or `xclip`, else text through `pbpaste`, `wl-paste`, `xclip` or `xsel`.
 pub fn read_clipboard() -> Pasted needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+    if std.os.target() is .MacOs {
+        return match macos_clipboard("pngpaste", "pbpaste") {
+            .Image { bytes, extension } => save_image(bytes.view_of(), extension),
+            .Text(text) => .Text(text),
+            .Nothing => .Nothing,
+        }
+    }
     let wayland_display: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
     let session_type: str = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
     let picture: Picture = .Unavailable
@@ -39,6 +46,26 @@ pub fn read_clipboard() -> Pasted needs { std.sys.Process, std.sys.Env, std.sys.
         if program_output("xsel", ["--clipboard", "--output"], READ_TIMEOUT_NS) is .Some(found) { return text_of(found.view_of()) }
     }
     .Nothing
+}
+
+priv enum MacClipboard {
+    Image { bytes: std.bytes.Bytes, extension: str }
+    Text(str)
+    Nothing
+}
+
+priv fn macos_clipboard(pngpaste: str, pbpaste: str) -> MacClipboard needs { std.sys.Process, std.sys.Clock } {
+    if pngpaste_image(pngpaste) is .Found { bytes, extension } { return .Image { bytes, extension } }
+    if program_output(pbpaste, [], READ_TIMEOUT_NS) is .Some(found) {
+        if text_of(found.view_of()) is .Text(text) { return .Text(text) }
+    }
+    .Nothing
+}
+
+priv fn pngpaste_image(pngpaste: str) -> Picture needs { std.sys.Process, std.sys.Clock } {
+    let .Some(bytes) = program_output(pngpaste, ["-"], READ_TIMEOUT_NS) else { return .Unavailable }
+    if bytes.len() == 0 { return .Empty }
+    .Found { bytes, extension: "png" }
 }
 
 priv fn text_of(bytes: [u8]) -> Pasted {

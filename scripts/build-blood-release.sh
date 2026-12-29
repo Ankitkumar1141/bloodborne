@@ -31,6 +31,9 @@ fi
 VER="$("$BIN" --version | tr -d '[:space:]')"
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.+-]+)?$ ]] || die "Unexpected version from $BIN: '$VER'"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$OS" in
+	darwin) OS=macos ;;
+esac
 ARCH="$(uname -m | tr '[:upper:]' '[:lower:]')"
 case "$ARCH" in
 	x86_64) ARCH=x64 ;;

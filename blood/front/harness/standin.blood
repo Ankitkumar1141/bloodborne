@@ -5,8 +5,12 @@ namespace front_harness
 priv const IMAGE_BYTES: str = "\u{89}PNG stand-in"
 priv const STOPPED_FOR_MS: u64 = 1500
 priv const SHELL_DEADLINE_NS: u64 = 40_000_000_000
-// Linux: the ioctl that makes a process group the terminal's foreground one.
-priv const TIOCSPGRP: u64 = 0x5410
+// The ioctl that makes a process group the terminal's foreground one.
+// macOS: _IOW('t', 118, int) = 0x8004_7476. Linux: 0x5410.
+priv const TIOCSPGRP: u64 = match std.os.target() {
+    .MacOs => 0x8004_7476,
+    _ => 0x5410,
+}
 priv const NO_HANG_OR_STOPPED: i32 = 3
 
 @derive(Copy, Eq)

@@ -12,7 +12,7 @@ answer*) echo 'not json'; step ACTIVE read_file; step DONE read_file; step ACTIV
 refuse*) echo '{"event":"result","result":{"status":"ERROR","response":"","error":"no such model"}}'; exit 1;;
 crash*) echo 'please sign in' >&2; exit 1;;
 linger*) echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'; sleep 0.3; echo saved > saved;;
-work*) setsid sh -c 'echo $$$$ > pid; sleep 2; echo no > survived' & 
+work*) (if command -v setsid >/dev/null 2>&1; then exec setsid sh -c 'echo $$$$ > pid; sleep 2; echo no > survived'; else exec python3 -c 'import os, sys; os.setsid(); os.execvp("sh", ["sh", "-c", sys.argv[1]])' 'echo $$$$ > pid; sleep 2; echo no > survived'; fi) &
   trap 'kill $$(cat pid); echo asked > ended; exit 0' TERM; while :; do sleep 0.05; done;;
 esac
 """

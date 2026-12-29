@@ -1,0 +1,49 @@
+// Unit tests for clipboard macOS backend selection and fallback behavior.
+namespace front
+
+priv fn write_script(dir: str, name: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/$name"
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("#!/bin/sh\n$body\n"))?
+    let cmd = std.sys.command("/bin/chmod")
+    std.sys.arg(mut cmd, "755")
+    std.sys.arg(mut cmd, path.clone())
+    let _ = try std.sys.Process.run_status(cmd)
+    path
+}
+
+test "macos_clipboard returns pngpaste image bytes before pbpaste" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("front-clipboard")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let pngpaste = write_script(dir, "pngpaste", "if [ \"$$1\" = \"-\" ]; then printf 'FAKEPNG'; else exit 2; fi")?
+        let pbpaste = write_script(dir, "pbpaste", "printf 'should not run'")?
+        let got = macos_clipboard(pngpaste, pbpaste)
+        match got {
+            .Image { bytes, extension } => {
+                assert extension == "png"
+                assert str.from_utf8_lossy(bytes.view_of()) == "FAKEPNG"
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "macos_clipboard falls back to pbpaste when pngpaste is missing, fails, or is empty" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("front-clipboard-fallback")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let missing = "$dir/no-pngpaste"
+        let failing = write_script(dir, "pngpaste-fail", "exit 1")?
+        let empty = write_script(dir, "pngpaste-empty", "exit 0")?
+        let pbpaste = write_script(dir, "pbpaste", "printf 'hello macos'")?
+        let pbpaste_empty = write_script(dir, "pbpaste-empty", "exit 0")?
+
+        assert macos_clipboard(missing, pbpaste) is .Text(t) && t == "hello macos"
+        assert macos_clipboard(failing, pbpaste) is .Text(t) && t == "hello macos"
+        assert macos_clipboard(empty, pbpaste) is .Text(t) && t == "hello macos"
+        assert macos_clipboard(missing, pbpaste_empty) is .Nothing
+        assert macos_clipboard(missing, "$dir/no-pbpaste") is .Nothing
+    }
+}

@@ -1,6 +1,9 @@
 // The Blood CLI tools: flag refusals, then running binaries with a literal argument vector.
 namespace tools
 
+const CAT_BIN: str = if std.os.target() is .MacOs { "/bin/cat" } else { "/usr/bin/cat" }
+const SLEEP_BIN: str = if std.os.target() is .MacOs { "/bin/sleep" } else { "/usr/bin/sleep" }
+
 priv fn argv(name: str, args: Vec<str>) -> str {
     let built = try command_args(name, args)
     match built {
@@ -170,7 +173,7 @@ test "arguments reach the binary literally with an empty environment and no shel
         let temp = std.test.TempDir.with_prefix("tools-cli")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
-        fake(dir, "bjq", "for a in \"$$@\"; do printf '[%s]\\n' \"$$a\"; done\n/usr/bin/env\npwd\n/usr/bin/cat")?
+        fake(dir, "bjq", "for a in \"$$@\"; do printf '[%s]\\n' \"$$a\"; done\n/usr/bin/env\npwd\n$CAT_BIN")?
         let got = run_cli(fake_setup(dir), "bjq", "{\"args\":[\"a b\",\"$$(touch no)\",\";\",\"*\"],\"stdin\":\"from stdin\"}")
         let text = said(got)
         assert !got.is_error
@@ -208,7 +211,7 @@ test "large input and output neither deadlock nor pass the limits" {
         let temp = std.test.TempDir.with_prefix("tools-cli-big")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
-        fake(dir, "bawk", "exec /usr/bin/cat")?
+        fake(dir, "bawk", "exec $CAT_BIN")?
         fake(dir, "bjq", "exec /usr/bin/true")?
         fake(dir, "bdu", "exec /usr/bin/head -c 5000000 /dev/zero")?
         let setup = fake_setup(dir)
@@ -245,7 +248,7 @@ test "a command is stopped at its timeout or on abort" {
         let temp = std.test.TempDir.with_prefix("tools-cli-slow")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
-        fake(dir, "bfd", "echo trouble >&2; /usr/bin/sleep 20")?
+        fake(dir, "bfd", "echo trouble >&2; $SLEEP_BIN 20")?
         provide { wire.Abort.Never } {
             let slow = run_cli(fake_setup(dir), "bfd", "{\"args\":[\"a\"],\"timeout\":1}")
             assert said(slow) == "Command failed: $dir/bfd a\ntrouble\n"
