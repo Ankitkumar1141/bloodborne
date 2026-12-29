@@ -216,6 +216,11 @@ priv fn edit_refused(shown: str, kind: std.sys.IoKind) -> Refusal {
 }
 
 priv fn read_utf8(path: str, shown: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    let st = match try std.sys.Fs.stat(path) {
+        .Ok(stat) => stat,
+        .Err(error) => { fail Refusal { message: fs_message(error.kind, "read", path) } }
+    }
+    check_file_size(st.len, MAX_TOOL_FILE_BYTES, shown)?
     let loaded = try std.sys.Fs.read(path)
     let bytes = match loaded {
         .Ok(bytes) => bytes,

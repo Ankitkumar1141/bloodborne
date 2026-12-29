@@ -19,6 +19,12 @@ found="$(blood --version)"
 [[ "$found" == "blood $BLOOD_VERSION" || "$found" == "blood $BLOOD_VERSION "* ]] || die "needs blood $BLOOD_VERSION, found: $found"
 
 cd "$ROOT/blood"
+if [[ -z "${BLOOD_JOBS:-}" && -r /proc/meminfo ]]; then
+	mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)"
+	if [[ -n "$mem_kb" && "$mem_kb" -le 16777216 ]]; then
+		export BLOOD_JOBS=4
+	fi
+fi
 # A machine that has not built the port before lacks the locked packages, and the other commands do not fetch them.
 blood pkg fetch
 blood check
@@ -29,7 +35,8 @@ if grep -rnE 'std\.(sys|os)\.' vm/ --exclude='*_tests.blood'; then
 	die "vm must not reference std.sys or std.os"
 fi
 
-# The build has a store of its own, so it can run beside the tests. Its output is held back to keep the two apart.
+# Default to sequential test then release build to keep peak compiler RSS down and reuse .blood store.
+# Set VERIFY_PARALLEL=1 on larger machines to overlap them with a separate .blood/store-release.
 tmp="$(mktemp -d)"
 build=""
 cleanup() {
@@ -37,14 +44,19 @@ cleanup() {
 	rm -rf "$tmp"
 }
 trap cleanup EXIT
-blood --db .blood/store-release build app --release -o out/bloodborne >"$tmp/build.log" 2>&1 &
-build=$!
-blood test
-built=0
-wait "$build" || built=$?
-build=""
-cat "$tmp/build.log"
-[[ "$built" == 0 ]] || die "the release build failed"
+if [[ "${VERIFY_PARALLEL:-0}" == "1" ]]; then
+	blood --db .blood/store-release build app --release -o out/bloodborne >"$tmp/build.log" 2>&1 &
+	build=$!
+	blood test
+	built=0
+	wait "$build" || built=$?
+	build=""
+	cat "$tmp/build.log"
+	[[ "$built" == 0 ]] || die "the release build failed"
+else
+	blood test
+	blood build app --release -o out/bloodborne
+fi
 
 # The smoke run gets an empty home, so it neither reads nor writes the profile of whoever runs it.
 home="$tmp/home"

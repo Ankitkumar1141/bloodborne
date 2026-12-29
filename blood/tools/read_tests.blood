@@ -236,3 +236,13 @@ test "a missing file lists what bfd found with a similar name" {
         assert settled(read_setup(setup_in(dir), json)) == "ENOENT: no such file or directory, access '$dir/agent.ts'"
     }
 }
+
+test "check_file_size allows files at limit and refuses oversized files" {
+    assert (try check_file_size(MAX_TOOL_FILE_BYTES, MAX_TOOL_FILE_BYTES, "ok.bin")).is_ok()
+    let too_big = try check_file_size(MAX_TOOL_FILE_BYTES + 1, MAX_TOOL_FILE_BYTES, "huge.bin")
+    assert too_big is .Err(_)
+    if too_big is .Err(r) {
+        assert r.message.contains("huge.bin")
+        assert r.message.contains("too large")
+    }
+}

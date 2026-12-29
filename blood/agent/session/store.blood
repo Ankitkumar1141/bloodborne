@@ -10,6 +10,24 @@ pub fn session_dir(agent_dir: str, cwd: str) -> str {
 }
 
 const NO_MESSAGES: str = "(no messages)"
+priv const MAX_SESSION_INFO_TEXT_BYTES: u64 = 8192
+
+priv fn append_said_bounded(mut said: Vec<str>, mut total_bytes: u64, snippet: str) {
+    if snippet.is_empty() { return }
+    let sep: u64 = if said.is_empty() { 0 } else { 1 }
+    if total_bytes + sep >= MAX_SESSION_INFO_TEXT_BYTES { return }
+    let avail = MAX_SESSION_INFO_TEXT_BYTES - total_bytes - sep
+    if snippet.len() <= avail {
+        total_bytes += sep + snippet.len()
+        said.push(snippet.clone())
+    } else {
+        let cut = snippet.floor_char_boundary(avail)
+        if cut > 0 {
+            said.push(snippet[0u64..cut].clone())
+            total_bytes = MAX_SESSION_INFO_TEXT_BYTES
+        }
+    }
+}
 
 /// What a picker shows for one session file, or nothing if the file is not a session.
 /// For version 3 files, scans lines with a streaming cursor and skips toolResult/image payloads
@@ -42,6 +60,7 @@ pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } 
     }
     let newest: u64 = 0
     let said: Vec<str> = []
+    let said_bytes: u64 = 0
     let cached_ts: str = ""
     let cached_ms: u64 = 0
     pos = after_header
@@ -49,7 +68,7 @@ pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } 
         let end = std.bytes.find_byte(raw, pos, total, '\n')
         let (a, b) = trim_span(raw, pos, end)
         if a < b && raw[a] == '{' && raw[b - 1] == '}' {
-            if (try scan_session_info_line(raw[a..b], mut info, mut newest, mut said, mut cached_ts, mut cached_ms)).is_err() {
+            if (try scan_session_info_line(raw[a..b], mut info, mut newest, mut said, mut said_bytes, mut cached_ts, mut cached_ms)).is_err() {
                 pos = if end < total { end + 1 } else { total }
                 continue
             }
@@ -67,6 +86,7 @@ priv fn session_info_legacy(path: str) -> Option<wire.SessionInfo> needs { std.s
     let info = wire.SessionInfo { path: path.clone(), id: s.header.id.clone(), cwd: s.header.cwd.clone(), name: s.name(), modified_ms: s.header.at_ms, parent: s.header.parent_session.clone() }
     let newest: u64 = 0
     let said: Vec<str> = []
+    let said_bytes: u64 = 0
     for e in s.entries {
         let .Chat(m) = e.kind else { continue }
         info.messages += 1
@@ -74,12 +94,13 @@ priv fn session_info_legacy(path: str) -> Option<wire.SessionInfo> needs { std.s
         match m {
             .User { content, at_ms } => {
                 if at_ms > 0 { at = at_ms }
-                if info.first_prompt.is_empty() { info.first_prompt = content_text(content, " ") }
-                said.push(content_text(content, " "))
+                let txt = content_text(content, " ")
+                if info.first_prompt.is_empty() { info.first_prompt = txt.clone() }
+                append_said_bounded(mut said, mut said_bytes, txt)
             }
             .Assistant(a) => {
                 if a.at_ms > 0 { at = a.at_ms }
-                said.push(content_text(a.content, " "))
+                append_said_bounded(mut said, mut said_bytes, content_text(a.content, " "))
             }
             _ => continue,
         }
@@ -94,7 +115,7 @@ priv fn session_info_legacy(path: str) -> Option<wire.SessionInfo> needs { std.s
 // Single-pass Pull extraction for session listing: avoids decoding toolResult payloads, base64 images,
 // usage objects, and full Entry structures.
 priv fn scan_session_info_line(
-    line: [u8], mut info: wire.SessionInfo, mut newest: u64, mut said: Vec<str>,
+    line: [u8], mut info: wire.SessionInfo, mut newest: u64, mut said: Vec<str>, mut said_bytes: u64,
     mut cached_ts: str, mut cached_ms: u64,
 ) fails { std.json.Bad } {
     let p = std.json.Pull.new(line)
@@ -173,7 +194,7 @@ priv fn scan_session_info_line(
     let at = if msg_at > 0 { msg_at } else { entry_at }
     if at > newest { newest = at }
     if msg_role == "user" && info.first_prompt.is_empty() { info.first_prompt = msg_text.clone() }
-    said.push(msg_text)
+    append_said_bounded(mut said, mut said_bytes, msg_text)
 }
 
 priv fn scan_message_summary(line: [u8], mut p: std.json.Pull, mut role: str, mut msg_at: u64, mut snippet: str) fails { std.json.Bad } {

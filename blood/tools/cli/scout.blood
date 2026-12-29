@@ -203,15 +203,20 @@ priv fn compiler_env(setup: Setup) -> Vec<str> {
     let env: Vec<str> = []
     if setup.home != "" { env.push("HOME=${setup.home}") }
     let has_path = false
+    let has_jobs = false
     for entry in setup.shell_env {
         if entry.starts_with("PATH=") {
             env.push(entry.clone())
             has_path = true
         } else if entry.starts_with("BLOOD_DB=") {
             env.push(entry.clone())
+        } else if entry.starts_with("BLOOD_JOBS=") {
+            env.push(entry.clone())
+            has_jobs = true
         }
     }
     if !has_path { env.push("PATH=/usr/bin:/bin") }
+    if !has_jobs { env.push("BLOOD_JOBS=2") }
     env
 }
 

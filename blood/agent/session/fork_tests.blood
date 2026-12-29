@@ -99,3 +99,25 @@ test "fast session_info handles content before role for toolResult and user mess
         }
     }
 }
+
+test "session_info bounds summary text to 8 KiB identically in fast and legacy paths" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let dir = session_dir("/a", "/work")
+        std.sys.Fs.make_dir_all(dir)?
+        let chunk = "abcdefgh".repeat(200)
+        let lines: Vec<str> = [F_HEAD]
+        for i in 0..8 {
+            lines.push("{\"type\":\"message\",\"id\":\"u$i\",\"timestamp\":\"2024-12-03T14:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$chunk\",\"timestamp\":1733234401000}}")
+        }
+        let path = "$dir/big.jsonl"
+        std.sys.write_text(path, "${std.text.join(lines, "\n")}\n")?
+        let fast = session_info(path)
+        let full = session_info_legacy(path)
+        assert fast is .Some(a) && full is .Some(b)
+        if fast is .Some(a) && full is .Some(b) {
+            assert a.text.len() <= MAX_SESSION_INFO_TEXT_BYTES
+            assert a.text == b.text
+            assert a.messages == 8
+        }
+    }
+}
