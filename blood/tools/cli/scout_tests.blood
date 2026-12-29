@@ -200,3 +200,107 @@ test "blood_scout returns compiler declarations and callers in a real Blood pack
         assert report.contains("Lexical references (may include definitions):")
     }
 }
+
+test "blood_scout notes declarations it did not query for callers" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-scout-many")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let stub_bin = "$dir/bin"
+        let empty_home = "$dir/home"
+        std.sys.Fs.make_dir_all("$dir/src")?
+        std.sys.Fs.make_dir_all(empty_home)?
+        write_stub_cli_tools(stub_bin)?
+        let map_json = "{\"sigs\":[{\"file\":\"src/a.blood\",\"name\":\"demo.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"},{\"file\":\"src/b.blood\",\"name\":\"other.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"},{\"file\":\"src/c.blood\",\"name\":\"third.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"}]}"
+        let callers_json = "{\"callers\":[{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":1},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":2},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":3},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":4},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":5},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":6},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":7},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":8},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":9},{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":10}]}"
+        let script = "#!/bin/sh\nif [ \"$$1\" = \"map\" ]; then\n  printf '%s\\n' '$map_json'\nelse\n  printf '%s\\n' '$callers_json'\nfi\n"
+        make_executable("$stub_bin/blood", script)?
+        put("$dir/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n")?
+        put("$dir/src/lib.blood", "pub fn target_fn() {}\n")?
+        let setup = setup_in(dir)
+        setup.bin_dir = stub_bin
+        setup.home = empty_home
+        setup.shell_env = ["PATH=/usr/bin:/bin"]
+        let report = run_scout(setup, "{\"symbol\":\"target_fn\",\"path\":\"src\"}", ["bgrep", "bfd"])
+        assert report.contains("Compiler declarations:\n")
+        assert report.contains("src/c.blood: pub fn target_fn() -> i64")
+        assert report.contains("demo.target_fn <- caller_fn  src/caller.blood:1")
+        assert report.contains("other.target_fn <- caller_fn  src/caller.blood:1")
+        assert !report.contains("third.target_fn <-")
+        assert report.contains("[sample clipped; 20 lines returned by tool]\n(+1 more declarations not queried for callers; pass a narrower path)")
+    }
+}
+
+test "blood_scout counts unique declarations for the unqueried-callers notice" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-scout-dupes")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let stub_bin = "$dir/bin"
+        let empty_home = "$dir/home"
+        std.sys.Fs.make_dir_all("$dir/src")?
+        std.sys.Fs.make_dir_all(empty_home)?
+        write_stub_cli_tools(stub_bin)?
+        let map_json = "{\"sigs\":[{\"file\":\"src/a.blood\",\"name\":\"demo.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"},{\"file\":\"src/a2.blood\",\"name\":\"demo.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"},{\"file\":\"src/b.blood\",\"name\":\"other.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"},{\"file\":\"src/b2.blood\",\"name\":\"other.target_fn\",\"sig\":\"pub fn target_fn() -> i64\"}]}"
+        let script = "#!/bin/sh\nif [ \"$$1\" = \"map\" ]; then\n  printf '%s\\n' '$map_json'\nelse\n  printf '%s\\n' '{\"callers\":[{\"file\":\"src/caller.blood\",\"name\":\"caller_fn\",\"line\":1}]}'\nfi\n"
+        make_executable("$stub_bin/blood", script)?
+        put("$dir/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n")?
+        put("$dir/src/lib.blood", "pub fn target_fn() {}\n")?
+        let setup = setup_in(dir)
+        setup.bin_dir = stub_bin
+        setup.home = empty_home
+        setup.shell_env = ["PATH=/usr/bin:/bin"]
+        let report = run_scout(setup, "{\"symbol\":\"target_fn\",\"path\":\"src\"}", ["bgrep", "bfd"])
+        assert report.contains("demo.target_fn <- caller_fn  src/caller.blood:1")
+        assert report.contains("other.target_fn <- caller_fn  src/caller.blood:1")
+        assert !report.contains("more declarations not queried for callers")
+    }
+}
+
+test "blood_scout aborts before or while queries run" {
+    provide { std.sys.Host, Stopped } {
+        let setup = setup_in("/tmp")
+        assert run_scout(setup, "{\"symbol\":\"target_fn\",\"path\":\".\"}", ["bgrep", "bfd"]) == "Operation aborted"
+    }
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-scout-abort")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let stub_bin = "$dir/bin"
+        let empty_home = "$dir/home"
+        std.sys.Fs.make_dir_all("$dir/src")?
+        std.sys.Fs.make_dir_all(empty_home)?
+        std.sys.Fs.make_dir_all(stub_bin)?
+        make_executable("$stub_bin/bgrep", "#!/bin/sh\nexec /bin/sleep 2\n")?
+        make_executable("$stub_bin/bfd", "#!/bin/sh\nexit 0\n")?
+        put("$dir/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n")?
+        put("$dir/src/lib.blood", "pub fn target_fn() {}\n")?
+        let setup = setup_in(dir)
+        setup.bin_dir = stub_bin
+        setup.home = empty_home
+        setup.shell_env = ["PATH=/nonexistent"]
+        let started = std.sys.Clock.now()
+        let stopped = provide { StopAt(std.sys.Clock.now() + 150000000) } {
+            run_scout(setup, "{\"symbol\":\"target_fn\",\"path\":\"src\"}", ["bgrep", "bfd"])
+        }
+        assert stopped == "Operation aborted"
+        assert std.sys.Clock.now() - started < 1000000000
+    }
+}
+
+test "a finished compiler query returns output after its deadline passed" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-scout-deadline")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        make_executable("$dir/done", "#!/bin/sh\nprintf 'finished\\n'\n")?
+        let child = spawn_bare("$dir/done", [], dir)?
+        let pipes = Pipes {}
+        std.sys.Clock.sleep(std.time.millis(200))
+        let ended = await_compiler(mut child, mut pipes, 0)
+        std.sys.IoChild.abort(move child)
+        let output = std.text.from_utf8_lossy(pipes.out.view_of())
+        assert ended is .Exited { code } && code == 0
+        assert output == "finished\n"
+    }
+}

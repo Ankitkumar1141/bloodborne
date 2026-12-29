@@ -23,6 +23,25 @@ priv struct CompilerResult {
     found_decls: bool = false
 }
 
+priv struct StartedBlood {
+    child: std.sys.IoChild
+    pipes: Pipes
+    deadline: u64
+}
+
+priv struct StartedSearch {
+    child: std.sys.IoChild
+    pipes: Pipes
+    program: str
+    argv: Vec<str>
+    deadline: u64
+}
+
+priv struct PendingCaller {
+    qname: str
+    query: StartedBlood
+}
+
 /// Whether `blood_scout` can run: it needs both `bgrep` and `bfd` to be callable.
 pub fn scout_callable(callable: Vec<str>) -> bool {
     callable.contains("bgrep") && callable.contains("bfd")
@@ -31,15 +50,37 @@ pub fn scout_callable(callable: Vec<str>) -> bool {
 /// Samples definitions, references and test paths of `symbol` below `path`.
 pub fn scout_tool(setup: Setup, args: std.json.Value, callable: Vec<str>) -> wire.ToolOutcome
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    scout_within(setup, args, callable, NESTED_SECONDS)?
+}
+
+/// `scout_tool` with its own time limit.
+pub fn scout_within(setup: Setup, args: std.json.Value, callable: Vec<str>, seconds: u64) -> wire.ToolOutcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     let symbol = str_arg(args, "symbol")
     let path = str_arg(args, "path")
+    let deadline = std.sys.Clock.now() + seconds * 1000000000
     let ws = find_blood_workspace(setup.cwd, setup.home, path)
+    // Both searches start before any query waits, so they run beside the compiler query.
+    let code_flags: Vec<str> = ["-F", "-w", "-g", SKIP_TEST_DIRS, "-g", SKIP_TEST_FILES]
+    let test_flags: Vec<str> = ["-F", "-w", "-g", ONLY_TEST_DIRS, "-g", ONLY_TEST_FILES]
+    let code_started = start_search(setup, callable, code_flags, symbol, path, deadline)?
+    let tests_started_res = try start_search(setup, callable, test_flags, symbol, path, deadline)
+    let tests_started = match tests_started_res {
+        .Ok(started) => started,
+        .Err(refusal) => {
+            abort_search(move code_started)
+            fail refusal
+        }
+    }
     let compiler: Option<CompilerResult> = match ws {
-        .Some((ws_root, rel_in)) => .Some(query_blood_compiler(setup, ws_root, rel_in, symbol)),
+        .Some((ws_root, rel_in)) => .Some(query_blood_compiler(setup, ws_root, rel_in, symbol, deadline)),
         .None => .None,
     }
-    let code = search(setup, callable, ["-F", "-w", "-g", SKIP_TEST_DIRS, "-g", SKIP_TEST_FILES], symbol, path)?
-    let tests = search(setup, callable, ["-F", "-w", "-g", ONLY_TEST_DIRS, "-g", ONLY_TEST_FILES], symbol, path)?
+    // Finish both searches before reporting a failure, so neither child is left running.
+    let code_result = try finish_search(move code_started)
+    let tests_result = try finish_search(move tests_started)
+    let code = code_result?
+    let tests = tests_result?
     let w = std.json.Writer.new()
     w.object() { mut w =>
         w.field_str("symbol", symbol)
@@ -73,7 +114,7 @@ pub fn scout_tool(setup: Setup, args: std.json.Value, callable: Vec<str>) -> wir
         // A method is declared with its type in front: `fn Type.method` in Blood, `function M.method` in Lua.
         let declaration = "\\b(fn|func|function|class|def|type|interface|struct|enum|const|let|var|trait)\\s+([A-Za-z_][A-Za-z0-9_]*\\.)?$symbol\\b"
         let flags: Vec<str> = ["-A", "2", "-g", SKIP_TEST_DIRS, "-g", SKIP_TEST_FILES]
-        let definitions = search(setup, callable, flags, declaration, path)?
+        let definitions = search(setup, callable, flags, declaration, path, deadline)?
         report.push(sample_section("Possible definitions:", definitions, 9, 1400))
     }
     let refs_title = if compiler.is_some() { "Lexical references (may include definitions):" } else { "References (may include definitions):" }
@@ -151,7 +192,7 @@ priv fn compiler_env(setup: Setup) -> Vec<str> {
     env
 }
 
-priv fn run_blood_query(setup: Setup, binary: str, ws_root: str, args: Vec<str>) -> std.Result<str, str>
+priv fn start_blood_query(setup: Setup, binary: str, ws_root: str, args: Vec<str>, limit: u64) -> std.Result<StartedBlood, str>
     needs { std.sys.Process, std.sys.Clock, wire.Abort } {
     if wire.Abort.requested() { return .Err("aborted") }
     let cmd = std.sys.command(binary)
@@ -171,7 +212,14 @@ priv fn run_blood_query(setup: Setup, binary: str, ws_root: str, args: Vec<str>)
     }
     std.sys.IoChild.close_stdin(mut child)
     let pipes = Pipes { writable: false }
-    let deadline = std.sys.Clock.now() + COMPILER_QUERY_SECONDS * 1000000000
+    let own = std.sys.Clock.now() + COMPILER_QUERY_SECONDS * 1000000000
+    let deadline = if own < limit { own } else { limit }
+    .Ok(StartedBlood { child, pipes, deadline })
+}
+
+priv fn finish_blood_query(move started: StartedBlood) -> std.Result<str, str>
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    let StartedBlood { child, pipes, deadline } = started
     let ended = await_compiler(mut child, mut pipes, deadline)
     std.sys.IoChild.abort(move child)
     let code = match ended {
@@ -195,13 +243,20 @@ priv fn run_blood_query(setup: Setup, binary: str, ws_root: str, args: Vec<str>)
     .Ok(stdout)
 }
 
+priv fn run_blood_query(setup: Setup, binary: str, ws_root: str, args: Vec<str>, limit: u64) -> std.Result<str, str>
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    match start_blood_query(setup, binary, ws_root, args, limit) {
+        .Ok(started) => finish_blood_query(move started),
+        .Err(reason) => .Err(reason),
+    }
+}
+
 priv fn await_compiler(mut child: std.sys.IoChild, mut pipes: Pipes, deadline: u64) -> CliEnd
     needs { std.sys.Clock, wire.Abort } {
     let exited: Option<u64> = .None
     let exited_at: u64 = 0
     loop {
         if wire.Abort.requested() { return .Aborted }
-        if std.sys.Clock.now() >= deadline { return .Killed }
         drain(mut child, mut pipes, COMPILER_POLL_NS)
         if pipes.out.len() > MAX_COMPILER_CAPTURE_BYTES { return .Overflow { stream: "stdout" } }
         if pipes.err.len() > MAX_COMPILER_CAPTURE_BYTES { return .Overflow { stream: "stderr" } }
@@ -224,12 +279,14 @@ priv fn await_compiler(mut child: std.sys.IoChild, mut pipes: Pipes, deadline: u
         if exited is .Some(code) {
             let done = !pipes.out_open && !pipes.err_open
             if done || std.sys.Clock.now() - exited_at >= COMPILER_EXIT_GRACE_NS { return .Exited { code } }
+        } else if std.sys.Clock.now() >= deadline {
+            return .Killed
         }
     }
     .Killed
 }
 
-priv fn query_blood_compiler(setup: Setup, ws_root: str, rel_in: str, symbol: str) -> CompilerResult
+priv fn query_blood_compiler(setup: Setup, ws_root: str, rel_in: str, symbol: str, deadline: u64) -> CompilerResult
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } {
     let .Some(binary) = find_blood_binary(setup) else {
         return CompilerResult { header: "Compiler query skipped: blood binary not found; falling back to bgrep/bfd.\n" }
@@ -240,7 +297,7 @@ priv fn query_blood_compiler(setup: Setup, ws_root: str, rel_in: str, symbol: st
         map_args.push(rel_in.clone())
     }
     map_args.push("*$symbol*")
-    let raw = match run_blood_query(setup, binary, ws_root, map_args) {
+    let raw = match run_blood_query(setup, binary, ws_root, map_args, deadline) {
         .Ok(out) => out,
         .Err(reason) => return CompilerResult { header: "Compiler query failed ($reason); falling back to bgrep/bfd.\n" },
     }
@@ -256,7 +313,9 @@ priv fn query_blood_compiler(setup: Setup, ws_root: str, rel_in: str, symbol: st
         return CompilerResult { header: "Compiler query failed (malformed sigs in blood map output); falling back to bgrep/bfd.\n" }
     }
     let decl_lines: Vec<str> = []
+    let seen_names: Vec<str> = []
     let qualified_names: Vec<str> = []
+    let total_unique_decls: u64 = 0
     for i in 0u64..items.len() {
         let entry = items[i]
         let file = json_field_str(entry, "file")
@@ -265,23 +324,54 @@ priv fn query_blood_compiler(setup: Setup, ws_root: str, rel_in: str, symbol: st
         if name != symbol && !name.ends_with(".$symbol") { continue }
         let sig = json_field_str(entry, "sig")
         decl_lines.push("$file: $sig")
-        if qualified_names.len() < 2 && !qualified_names.contains(name) {
-            qualified_names.push(name)
+        if !seen_names.contains(name.clone()) {
+            seen_names.push(name.clone())
+            total_unique_decls += 1
+            if qualified_names.len() < 2 {
+                qualified_names.push(name.clone())
+            }
         }
     }
     if decl_lines.is_empty() {
         return CompilerResult { header: "Compiler declarations: none found (may be private or non-Blood); falling back to bgrep/bfd.\n" }
     }
-    let caller_lines: Vec<str> = []
+    let pending: Vec<PendingCaller> = Vec.new_linear()
+    let outcomes: Vec<(str, Vec<str>)> = []
     for qname in qualified_names {
         let callers_args: Vec<str> = ["show", "--callers", "--json", qname.clone()]
-        match run_blood_query(setup, binary, ws_root, callers_args) {
-            .Ok(out) => append_callers(qname, out, mut caller_lines),
-            .Err(reason) => caller_lines.push("$qname: caller query failed ($reason)"),
+        match start_blood_query(setup, binary, ws_root, callers_args, deadline) {
+            .Ok(query) => pending.push_linear(PendingCaller { qname: qname.clone(), query }),
+            .Err(reason) => {
+                let lines: Vec<str> = ["$qname: caller query failed ($reason)"]
+                outcomes.push((qname.clone(), lines))
+            }
         }
     }
+    std.Vec.drain_with(move pending) { move item =>
+        let PendingCaller { qname, query } = item
+        let lines: Vec<str> = []
+        match finish_blood_query(move query) {
+            .Ok(out) => append_callers(qname.clone(), out, mut lines),
+            .Err(reason) => lines.push("$qname: caller query failed ($reason)"),
+        }
+        outcomes.push((qname, lines))
+    }
+    let caller_lines: Vec<str> = []
+    for qi in 0u64..qualified_names.len() {
+        let qname = qualified_names[qi]
+        for oi in 0u64..outcomes.len() {
+            let (name, lines) = outcomes[oi]
+            if name == qname {
+                for line in lines { caller_lines.push(line.clone()) }
+            }
+        }
+    }
+    let extra = total_unique_decls - qualified_names.len()
     let decls = sample_section("Compiler declarations:", std.text.join(decl_lines, "\n"), 9, 1400)
     let callers = sample_section("Compiler callers:", std.text.join(caller_lines, "\n"), 12, 1400)
+    if extra > 0u64 {
+        callers.push("(+$extra more declarations not queried for callers; pass a narrower path)\n")
+    }
     CompilerResult { decls, callers, found_decls: true }
 }
 
@@ -318,8 +408,15 @@ priv fn json_field_str(v: std.json.Value, key: str) -> str {
     found.as_str() ?? ""
 }
 
-priv fn search(setup: Setup, callable: Vec<str>, flags: Vec<str>, pattern: str, path: str)
+priv fn search(setup: Setup, callable: Vec<str>, flags: Vec<str>, pattern: str, path: str, deadline: u64)
     -> str needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    let started = start_search(setup, callable, flags, pattern, path, deadline)?
+    finish_search(move started)?
+}
+
+priv fn start_search(setup: Setup, callable: Vec<str>, flags: Vec<str>, pattern: str, path: str, limit: u64)
+    -> StartedSearch needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    if !callable.contains("bgrep") { fail Refusal { message: "Blood tool not callable: bgrep" } }
     let args: Vec<str> = [
         "--no-config", "--color", "never", "--sort", "path", "-H", "-n", "-m", "2", "-M", "240",
     ]
@@ -327,7 +424,116 @@ priv fn search(setup: Setup, callable: Vec<str>, flags: Vec<str>, pattern: str, 
     args.push("--")
     args.push(pattern.clone())
     args.push(path.clone())
-    nested_args(setup, callable, "bgrep", args, "")?
+    let argv = command_args("bgrep", args)?
+    let program = match binary_path(setup, "bgrep")? {
+        .Some(found) => found,
+        .None => { fail Refusal { message: "No directory is set for bgrep" } }
+    }
+    check_abort()?
+    let spawned = try spawn_bare(program.clone(), argv.clone(), setup.cwd)
+    let child = match move spawned {
+        .Ok(child) => child,
+        .Err(error) => {
+            let message = if error.kind is .NotFound {
+                "Blood binary not found: $program (check BLOODBORNE_BIN_DIR or ~/.local/bin)".clone()
+            } else {
+                fs_message(error.kind, "spawn", program)
+            }
+            fail Refusal { message }
+        }
+    }
+    let pipes = Pipes {}
+    let own = std.sys.Clock.now() + NESTED_SECONDS * 1000000000
+    let deadline = if own < limit { own } else { limit }
+    StartedSearch { child, pipes, program, argv, deadline }
+}
+
+priv fn abort_search(move started: StartedSearch) needs { std.sys.Process } {
+    let StartedSearch { child, .. } = started
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn finish_search(move started: StartedSearch) -> str
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    let StartedSearch { child, pipes, program, argv, deadline } = started
+    let ended = await_search(mut child, mut pipes, deadline)
+    std.sys.IoChild.abort(move child)
+    let code = match ended {
+        .Exited { code } => code,
+        .Aborted => { fail Refusal { message: "Operation aborted" } }
+        .Killed => { fail Refusal { message: search_failed(program, argv, pipes) } }
+        .Overflow { stream } => { fail Refusal { message: "$stream maxBuffer length exceeded" } }
+    }
+    let result = shape_search(code, pipes)
+    if result.is_error {
+        let head = first_chars(result.output, 512)
+        fail Refusal { message: "bgrep: $head" }
+    }
+    if is_no_match("bgrep", result) { return "" }
+    if result.truncated { fail Refusal { message: "Truncated output: bgrep" } }
+    result.output.clone()
+}
+
+priv fn search_failed(program: str, argv: Vec<str>, pipes: Pipes) -> str {
+    let line = std.text.join(argv, " ")
+    let stderr = std.text.from_utf8_lossy(pipes.err.view_of())
+    "Command failed: $program $line\n$stderr"
+}
+
+priv fn await_search(mut child: std.sys.IoChild, mut pipes: Pipes, deadline: u64) -> CliEnd
+    needs { std.sys.Process, std.sys.Clock, wire.Abort } {
+    let exited: Option<u64> = .None
+    let exited_at: u64 = 0
+    let input_open = true
+    loop {
+        if wire.Abort.requested() { return .Aborted }
+        if std.sys.Clock.now() >= deadline { return .Killed }
+        feed(mut child, mut pipes)
+        if input_open && (!pipes.writable || pipes.sent == pipes.input.len()) {
+            std.sys.IoChild.close_stdin(mut child)
+            input_open = false
+        }
+        drain(mut child, mut pipes, COMPILER_POLL_NS)
+        if pipes.out.len() > MAX_COMPILER_CAPTURE_BYTES { return .Overflow { stream: "stdout" } }
+        if pipes.err.len() > MAX_COMPILER_CAPTURE_BYTES { return .Overflow { stream: "stderr" } }
+        if exited.is_none() {
+            let status = try child.try_wait()
+            match status {
+                .Ok(state) => {
+                    if state is .Some(exit) {
+                        match exit {
+                            .Code(code) => { exited = .Some(code.to_u64()) }
+                            .Signal(_) => { return .Killed }
+                            .Unknown => { return .Killed }
+                        }
+                        exited_at = std.sys.Clock.now()
+                    }
+                }
+                .Err(_) => { return .Killed }
+            }
+        }
+        if exited is .Some(code) {
+            let done = !pipes.out_open && !pipes.err_open
+            if done || std.sys.Clock.now() - exited_at >= COMPILER_EXIT_GRACE_NS { return .Exited { code } }
+        }
+    }
+    .Killed
+}
+
+priv fn shape_search(code: u64, pipes: Pipes) -> CliResult {
+    let stdout = std.text.from_utf8_lossy(pipes.out.view_of())
+    let stderr = std.text.from_utf8_lossy(pipes.err.view_of())
+    let empty = code == 1 && stderr == "" && stdout == ""
+    let joined = if stderr == "" {
+        stdout.clone()
+    } else {
+        let head = stderr.trim_end()
+        "$head\n$stdout"
+    }
+    let cut = truncate_head(joined, MAX_LINES, MAX_BYTES)
+    CliResult {
+        output: cut.content.clone(), exit_code: code, truncated: cut.truncated(), is_error: code != 0 && !empty,
+    }
 }
 
 /// A Blood CLI call made by another tool: its whole output, "" for no matches. Refuses a tool that
@@ -343,16 +549,16 @@ pub fn nested_within(
 ) -> str needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     if !callable.contains(tool) { fail Refusal { message: "Blood tool not callable: $tool" } }
     let result = run_blood_cli(setup, tool, args, stdin, seconds)?
-    if result.truncated { fail Refusal { message: "Truncated output: $tool" } }
     if is_no_match(tool, result) { return "" }
     if result.is_error {
         let head = first_chars(result.output, 512)
         fail Refusal { message: "$tool: $head" }
     }
+    if result.truncated { fail Refusal { message: "Truncated output: $tool" } }
     result.output.clone()
 }
 
-priv fn first_chars(text: str, count: u64) -> str {
+pub fn first_chars(text: str, count: u64) -> str {
     if text.len <= count { return text.clone() }
     let end = count
     while end > 0 && (text.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 }
