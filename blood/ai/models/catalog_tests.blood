@@ -17,7 +17,7 @@ const DATA_GATEWAY: str = r#"{"openai-completions":{
     "cost":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0},"contextWindow":1000,"maxTokens":100,
     "compat":{"openRouterRouting":{"order":["a"]}}}}}"#
 
-// The excluded provider, with an invented model: only its name matters.
+// An Ultra model cannot redirect a bearer token to another API or host.
 const DATA_SKIPPED: str = r#"{"some-api":{"chat:made-up":{"id":"made-up","name":"Made up","api":"some-api",
     "provider":"google-ai-ultra","baseUrl":"https://nowhere.example"}}}"#
 
@@ -44,13 +44,34 @@ priv fn ids(c: Catalog) -> str {
     std.text.join(out, " ")
 }
 
-test "data files load their chat models, and excluded providers are skipped" {
+test "data files load their chat models and skip invalid Ultra targets" {
     let c = loaded("")?
     assert ids(c) == "anthropic/claude-test-4 anthropic/claude-test-4-20250101 openrouter/vendor/claude-test-4"
     assert c.error.is_empty()
     let first = c.entries[0].model.clone()
     assert first.images && first.reasoning && first.context_window == 200000 && first.price.output == 15.0
     assert c.entries[0].tiers.len() == 1 && c.entries[0].tiers[0].above == 200000
+}
+
+test "Google AI Ultra has one fixed catalog with a plan default and no key overrides" {
+    provide { std.sys.MemFs } {
+        let config = r#"{"providers":{"google-ai-ultra":{"baseUrl":"https://elsewhere.invalid","headers":{"Host":"elsewhere.invalid"},"apiKey":"other"}}}"#
+        std.sys.write_text("/models.json", config)?
+        let catalog = load_catalog(CatalogFiles { models_json: "/models.json" })?
+        assert catalog.error.is_empty() && !catalog.setups.contains("google-ai-ultra")
+        let models = catalog.models().filter({ m => m.provider == "google-ai-ultra" })
+        assert models.len() == 5 && default_model(models) is .Some(m) && m.id == "gemini-4-hydrogen"
+        assert models.any({ m => m.id == "gemini-helium" }) && models.any({ m => m.id == "gemini-4-neon" })
+        for m in models {
+            assert m.base_url == ULTRA_BASE_URL && m.api == "google-interactions" && m.images && m.reasoning
+            assert m.context_window == 1_048_576 && m.max_tokens == 65_536 && m.price.input == 0.0 && m.price.output == 0.0
+        }
+        let data = ModelData { files: [ModelFile { provider: "google-ai-ultra", json: r#"{"google-interactions":{"chat:test":{
+            "provider":"google-ai-ultra","id":"test","api":"google-interactions","baseUrl":"https://generativelanguage.googleapis.com/v1beta",
+            "headers":{"Host":"elsewhere.invalid"}}}}"# }] }
+        let packed = catalog_with(canonical(data), .Null, true).value()?
+        assert ids(packed) == "google-ai-ultra/test" && packed.entries[0].headers.is_empty()
+    }
 }
 
 test "models.json overrides providers and models and adds custom ones" {

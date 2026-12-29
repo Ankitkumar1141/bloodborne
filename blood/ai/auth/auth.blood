@@ -34,6 +34,7 @@ priv fn scoped_env(provider: str, creds: Credentials) -> Map<str, str> {
 
 /// Whether `provider` has a credential, without running any command.
 pub fn has_auth(provider: str, setup: ProviderSetup, creds: Credentials) -> bool {
+    if provider == "google-ai-ultra" { return ultra_credential(child(creds.stored, provider), creds.env) }
     let env = scoped_env(provider, creds)
     if provider == "cloudflare-workers-ai" || provider == "cloudflare-ai-gateway" {
         if env_value(env, "CLOUDFLARE_ACCOUNT_ID").is_empty() { return false }
@@ -65,6 +66,11 @@ priv fn has_vertex_auth(setup: ProviderSetup, creds: Credentials, env: Map<str, 
 /// be resolved or is of a kind this build does not use.
 pub fn resolve_auth(provider: str, setup: ProviderSetup, creds: Credentials, cache: CommandCache)
     -> std.Result<Option<Auth>, str> needs { std.sys.Process } {
+    if provider == "google-ai-ultra" {
+        let entry = child(creds.stored, provider)
+        if !ultra_credential(entry, creds.env) { return .Err(ULTRA_LOGIN) }
+        return .Ok(.Some(oauth_auth(provider, entry, creds.env)))
+    }
     let env = scoped_env(provider, creds)
     let found = if provider == "google-vertex" {
         vertex_credential(setup, creds, env, cache)?

@@ -57,11 +57,11 @@
 		<!-- HERO -->
 		<section id="top" class="bb-hero">
 			<div class="bb-hero-copy">
-				<p class="bb-eyebrow">MIT OPEN SOURCE &middot; NATIVE BLOOD &middot; PI v1.9.1 FORK</p>
+				<p class="bb-eyebrow">MIT OPEN SOURCE &middot; v0.5.0 &middot; NATIVE BLOOD &middot; PI v1.9.1 PORT</p>
 				<h1 class="bb-title">BLOODBORNE</h1>
 				<p class="bb-tagline">A native fork of Pi, written in <mark>Blood</mark>.</p>
 				<p class="bb-lead">
-					Bloodborne is a terminal coding agent that ports <a href="https://pi.dev" target="_blank" rel="noopener noreferrer">Pi</a> v1.9.1 to <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Blood</a>. It is one binary with no Node at run time, and it uses the same <code>~/.pi/agent</code> profile and sessions as Pi.
+					Bloodborne is an independent terminal coding agent that ports <a href="https://pi.dev" target="_blank" rel="noopener noreferrer">Pi</a> v1.9.1 to <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Blood</a>. It is one binary with no Node at run time, and it uses the same <code>~/.pi/agent</code> profile and sessions as Pi.
 				</p>
 
 				<div class="bb-cmd" role="group" aria-label="Build and run command">
@@ -203,37 +203,37 @@
 				<div class="bb-bars">
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--version <small>(bloodborne)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red" style="width:0.5%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red bb-w-version"></div></div>
 						<span class="bb-bar-val">0.61 ms</span>
 						<span class="bb-bar-sub">p95 0.80 ms &middot; 200.4x</span>
 					</div>
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--version <small>(stock Pi 1.11.0)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted" style="width:100%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted bb-w-full"></div></div>
 						<span class="bb-bar-val">122.26 ms</span>
 						<span class="bb-bar-sub">p95 154.01 ms</span>
 					</div>
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--help <small>(bloodborne)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red" style="width:0.4%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red bb-w-help"></div></div>
 						<span class="bb-bar-val">0.64 ms</span>
 						<span class="bb-bar-sub">p95 2.08 ms &middot; 227.3x</span>
 					</div>
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--help <small>(stock Pi 1.11.0)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted" style="width:100%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted bb-w-full"></div></div>
 						<span class="bb-bar-val">145.45 ms</span>
 						<span class="bb-bar-sub">p95 176.75 ms</span>
 					</div>
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--list-models <small>(bloodborne)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red" style="width:14.9%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-red bb-w-models"></div></div>
 						<span class="bb-bar-val">21.90 ms</span>
 						<span class="bb-bar-sub">p95 27.25 ms &middot; 6.7x</span>
 					</div>
 					<div class="bb-bar-row">
 						<span class="bb-bar-label">--list-models <small>(stock Pi 1.11.0)</small></span>
-						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted" style="width:100%"></div></div>
+						<div class="bb-bar-track"><div class="bb-bar-fill bb-fill-muted bb-w-full"></div></div>
 						<span class="bb-bar-val">147.29 ms</span>
 						<span class="bb-bar-sub">p95 164.33 ms</span>
 					</div>
@@ -260,7 +260,7 @@
 					</div>
 					<div class="bb-dag-arrow" aria-hidden="true">&#8595;</div>
 					<div class="bb-dag-row bb-dag-mid">
-						<div class="bb-dag-node"><strong>ai &middot; oauth &middot; catalog</strong><span>9 wire APIs, SSE &amp; web tools</span></div>
+						<div class="bb-dag-node"><strong>ai &middot; oauth &middot; catalog</strong><span>10 wire APIs, SSE &amp; web tools</span></div>
 						<div class="bb-dag-node"><strong>tools &middot; vm &middot; mcp</strong><span>Blood CLI, bounded VM &amp; MCP</span></div>
 						<div class="bb-dag-node"><strong>agent</strong><span>loop, modes, <code>task</code>, todos &amp; v3 sessions</span></div>
 						<div class="bb-dag-node"><strong>front &middot; harness</strong><span>TUI, print, JSON &amp; RPC</span></div>
@@ -273,12 +273,12 @@
 
 				<ul class="bb-commitments">
 					<li><strong>Plan, Ask and Build modes:</strong> Plan mode turns off <code>edit</code>, <code>write</code>, <code>bash</code>, hand-offs and, by default, MCP tools. Ask mode waits for your yes before them. <code>Tab</code> switches to Plan mode and back. Both are checks at run time, not a sandbox.</li>
-					<li><strong>Providers and subscriptions:</strong> Nine wire APIs and your own endpoints in <code>models.json</code>. Sign in with ChatGPT, SuperGrok, X Premium, Kimi Code, Meta Muse or OpenRouter.</li>
-					<li><strong>Claude and other agents:</strong> Chat with Claude on your plan through Anthropic's own <code>claude</code>, or hand whole tasks to <code>claude</code>, <code>agy</code>, <code>copilot</code>, <code>gemini</code> or <code>codex</code>.</li>
+					<li><strong>Providers and subscriptions:</strong> Ten wire APIs and your own endpoints in <code>models.json</code>. Sign in with ChatGPT, SuperGrok, X Premium, Kimi Code, Meta Muse or OpenRouter. Direct Google AI Ultra sign-in requires a Google-approved Desktop OAuth client for Bloodborne (no credentials bundled; <a href="https://ai.google.dev/gemini-api/terms#unpaid-services" target="_blank" rel="noopener noreferrer">Unpaid Services terms</a> apply).</li>
+					<li><strong>Claude, Antigravity and ACP agents:</strong> Chat on your plan in <code>/model</code> through Anthropic's <code>claude</code>, Google's <code>agy</code> (ACP; note <code>agy</code>'s own <code>"toolPermission": "always-proceed"</code> can bypass Plan/Ask mode), or custom <code>acp.agents</code>, or hand whole tasks to <code>claude</code>, <code>agy</code>, <code>copilot</code>, <code>gemini</code> or <code>codex</code>.</li>
 					<li><strong>Subagents:</strong> <code>task</code> gives a job to a subagent with its own context, for up to 15 turns.</li>
 					<li><strong>Web tools and todos:</strong> <code>webfetch</code> reads one page, up to 64 KiB of text. <code>websearch</code> asks DuckDuckGo. <code>--offline</code> turns both off. A todo list shows above the editor.</li>
 					<li><strong>MCP client:</strong> Stdio and Streamable HTTP servers, resources and <code>tool_search</code>.</li>
-					<li><strong>Server:</strong> <code>bloodborne serve</code> puts a session on HTTP with a web page, and <code>attach</code> joins it from another terminal. Set a token if you serve beyond this machine.</li>
+					<li><strong>Server:</strong> <code>bloodborne serve</code> puts a session on HTTP with a web page, and <code>attach</code> joins it from another terminal. Set a token if you serve beyond this machine: without one, anyone who can reach it can run commands.</li>
 					<li><strong>Interface:</strong> Six themes, a session tree, forks, HTML export and <code>/share</code>, plus print, JSON and RPC modes.</li>
 					<li><strong>HTTPS:</strong> Requests go through <code>/usr/bin/curl</code>, with secrets on stdin and never in arguments. <code>BLOODBORNE_TRANSPORT=native</code> opts in to Blood's own TLS, which Blood documents as unaudited.</li>
 					<li><strong>Shared with Pi:</strong> Settings, credentials, skills, prompt templates and v3 JSONL sessions in <code>~/.pi/agent</code>. TypeScript extensions do not run.</li>
@@ -353,7 +353,7 @@ blood build app --release -o out/bloodborne
 						</div>
 						<h3>Bloodborne</h3>
 						<p>Native Blood port, Hunt Mode, and Lantern Hunter artwork, maintained by Santiago Sainz (<code>@sxnzs</code>).</p>
-						<p class="bb-credit-caveat">Licensed under the MIT License. See <code>LICENSE</code> in the repository root.</p>
+						<p class="bb-credit-caveat">Independent project; not affiliated with or endorsed by Earendil Inc. or Google. Licensed under the <a href="https://github.com/sxnzs/bloodborne/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>. See <a href="https://github.com/sxnzs/bloodborne/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a> and <a href="https://github.com/sxnzs/bloodborne/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.</p>
 						<div class="bb-credit-links">
 							<a href="https://github.com/sxnzs/bloodborne/tree/main/art" target="_blank" rel="noopener noreferrer">Art &amp; Brand Kit <span aria-hidden="true">&#8599;</span></a>
 							<a href="https://x.com/sxnzs" target="_blank" rel="noopener noreferrer">X / @sxnzs <span aria-hidden="true">&#8599;</span></a>
@@ -372,6 +372,8 @@ blood build app --release -o out/bloodborne
 		</div>
 		<div class="bb-footer-right">
 			<a href="https://github.com/sxnzs/bloodborne" target="_blank" rel="noopener noreferrer">GitHub</a>
+			<a href="https://github.com/sxnzs/bloodborne/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+			<a href="https://github.com/sxnzs/bloodborne/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
 			<a href="https://x.com/sxnzs" target="_blank" rel="noopener noreferrer">X</a>
 			<a href="https://youtube.com/@sxnzs" target="_blank" rel="noopener noreferrer">YouTube</a>
 			<a href="https://pi.dev" target="_blank" rel="noopener noreferrer">Pi</a>

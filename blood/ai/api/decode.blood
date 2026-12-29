@@ -53,6 +53,7 @@ pub fn Decoder.feed(mut d: Decoder, ev: SseEvent) -> Vec<wire.Delta> {
     if d.model.api == "openai-completions" { completions_event(mut d, ev, mut out) }
     if is_responses_api(d.model.api) { responses_event(mut d, ev, mut out) }
     if is_google_api(d.model.api) { google_event(mut d, ev, mut out) }
+    if d.model.api == "google-interactions" { interactions_event(mut d, ev, mut out) }
     if d.model.api == "bedrock-converse-stream" { bedrock_event(mut d, ev, mut out) }
     if d.model.api == "mistral-conversations" { mistral_event(mut d, ev, mut out) }
     out
@@ -66,6 +67,9 @@ pub fn Decoder.finish(mut d: Decoder) -> Vec<wire.Delta> {
     if d.model.api == "openai-completions" { completions_end(mut d, mut out) }
     if is_responses_api(d.model.api) { responses_end(mut d) }
     if is_google_api(d.model.api) { google_end(mut d, mut out) }
+    if d.model.api == "google-interactions" && !d.ended {
+        d.reply.fail_with("Google stream ended before interaction.completed")
+    }
     if d.model.api == "bedrock-converse-stream" { bedrock_end(mut d) }
     if d.model.api == "mistral-conversations" { mistral_end(mut d, mut out) }
     out

@@ -7,7 +7,7 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         // The TLS client of the native transport.
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        // P-256 signing for Google AI Ultra, and the test TLS server.
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]
-    // Certificates and a TLS server for the native transport tests.
-    test_deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
 }

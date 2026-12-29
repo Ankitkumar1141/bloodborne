@@ -4,7 +4,7 @@
   <img alt="Bloodborne" src="art/mascot/bloodborne-banner.png" width="100%">
 </p>
 
-Bloodborne is a terminal coding agent written in [Blood](https://blood-lang.org/), forked from [Pi](https://pi.dev) v1.9.1. It is one binary of about 9 to 10 MB and needs no Node at run time. It uses the same `~/.pi/agent` profile and sessions as Pi.
+Bloodborne is an independent, MIT-licensed terminal coding agent written in [Blood](https://blood-lang.org/), ported from [Pi](https://pi.dev) v1.9.1 (not affiliated with or endorsed by Earendil Inc. or Google). It is one binary of about 9 to 10 MB with no Node at run time, and uses `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) for shared profile and session compatibility.
 
 See the [changelog](CHANGELOG.md) for each release and [`blood/README.md`](blood/README.md) for all details.
 
@@ -66,9 +66,9 @@ bloodborne attach http://127.0.0.1:4096 --token "$SECRET"
 
 ## What It Includes
 
-- **Providers:** Nine wire APIs, from Anthropic and OpenAI to Gemini, Bedrock and Mistral, plus your own endpoints in `models.json`.
-- **Subscriptions:** Sign in with ChatGPT, SuperGrok, X Premium, Kimi Code, Meta Muse or OpenRouter, or use a plan's API key. See [which plans work](blood/README.md#using-a-subscription).
-- **Claude and other agents:** With Anthropic's `claude` or Google's `agy` installed and signed in, `/model` offers Claude or Antigravity on your plan. Any model can also hand a whole task to `claude`, `agy`, `copilot`, `gemini` or `codex`, which use their own sign-in and permissions.
+- **Providers:** Ten wire APIs, from Anthropic and OpenAI to Gemini, Bedrock and Mistral, plus your own endpoints in `models.json`.
+- **Subscriptions:** Sign in with ChatGPT, SuperGrok, X Premium, Kimi Code, Meta Muse or OpenRouter, or use a plan's API key. [Google AI Ultra](blood/README.md#google-ai-ultra) requires a Google-approved Desktop OAuth client for Bloodborne ([Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services) apply). See [which plans work](blood/README.md#using-a-subscription).
+- **Claude, Antigravity and ACP agents:** With Anthropic's `claude` or Google's `agy` installed and signed in, `/model` offers Claude or Antigravity (Google AI Pro/Ultra) on your plan, and `acp.agents` adds custom ACP agents (`acp/<id>`). Any model can also hand a whole task to `claude`, `agy`, `copilot`, `gemini` or `codex`, which use their own sign-in and permissions (note: `agy`'s own `"toolPermission": "always-proceed"` can bypass Plan and Ask mode; see [Decisions](blood/README.md#decisions)).
 - **Plan, Ask and Build modes:** Plan mode turns off `edit`, `write`, `bash`, hand-offs and, by default, MCP tools. Ask mode waits for your yes before them. `Tab` switches to Plan mode and back. Both are checks at run time, not a sandbox.
 - **Tools:** `read`, `write`, `edit` and `bash`, five Blood CLI tools in place of `grep`, `find` and `ls`, and `blood_scout`, which finds where a symbol is defined, called and tested.
 - **Hunt Mode:** `--tools +blood` lets the model make up to 32 tool calls in one small Blood program and read only the result.
@@ -81,7 +81,8 @@ bloodborne attach http://127.0.0.1:4096 --token "$SECRET"
 
 Unlike Pi:
 
-- Google AI Ultra and GitHub Copilot sign-ins are left out, and Anthropic subscription tokens are refused. Those plans work through their own programs.
+- No Google AI Ultra client credentials are bundled and foreign grants in the shared `auth.json` are ignored; without a Google-approved client for Bloodborne, use `agy` (`antigravity/<model>`) or a Gemini API key (`google/<model>`). GitHub Copilot sign-in is left out and Anthropic subscription tokens are refused.
+- HTTP `User-Agent` and gateway attribution always identify `bloodborne`, never `pi`.
 - HTTPS goes through `curl`, because Blood documents its own TLS as unaudited.
 - TypeScript extensions do not run.
 

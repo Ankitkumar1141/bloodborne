@@ -1,0 +1,132 @@
+// The plan endpoint can refuse a request with JSON, an array of RPC statuses or an SSE error.
+namespace ai
+
+priv struct InteractionsError {
+    message: str,
+    // A monthly allowance or an excluded model is not a temporary throttle.
+    final: bool = false,
+}
+
+priv struct UltraFailure {
+    message: str,
+    reason: str = "",
+    allowance: bool = false,
+    zero_limit: bool = false,
+}
+
+priv fn ultra_failure(body: str) -> UltraFailure {
+    let text = body.trim()
+    let value = settings(text)
+    if value.is_null() {
+        for line in text.lines() {
+            if line.starts_with("data:") {
+                value = settings(line[5..].trim())
+                break
+            }
+        }
+    }
+    if value.at_view(0) is .Some(first) { value = first.to_owned() }
+    let error = child(value, "error")
+    let failure = UltraFailure { message: clipped(word(error, "message", text)) }
+    let details = child(error, "details")
+    for i in 0..details.len() {
+        let .Some(detail) = details.at_view(i) else { continue }
+        let kind = word(detail, "@type", "")
+        if kind.ends_with("google.rpc.ErrorInfo") { failure.reason = word(detail, "reason", "") }
+        if kind.ends_with("google.rpc.QuotaFailure") && !failure.allowance {
+            let violations = child(detail, "violations")
+            // Prefer the shared allowance over a per-minute violation in the same response.
+            for j in 0..violations.len() {
+                let .Some(v) = violations.at_view(j) else { continue }
+                let id = word(v, "quotaId", "")
+                let allowance = id.contains("Month") || id.contains("Per30Days") || id.contains("Week")
+                    || id.contains("PerDay") || id.contains("Daily")
+                if j != 0 && !allowance { continue }
+                let limit = child(v, "quotaValue")
+                failure.zero_limit = limit.as_u64() == .Some(0) || (limit.as_str() ?? "").trim() == "0"
+                failure.allowance = allowance
+                if allowance { break }
+            }
+        }
+    }
+    failure
+}
+
+priv fn interactions_error(id: str, status: u16, headers: Vec<Header>, body: str, now_ms: i64 = 0) -> InteractionsError {
+    let failure = ultra_failure(body)
+    let text = lower(failure.message)
+    let message = "$status ${failure.message}".trim()
+    let excluded = "$id is not available on the Google AI Ultra plan. Choose another model."
+    if status == 429 { return ultra_limit(failure, text, message, excluded, headers, now_ms) }
+    let unsupported = text.contains("not supported for per-user quota") || text.contains("isn't supported for this request")
+        || text.contains("aren't supported for this request")
+    let location = text.contains("user location is not supported")
+    let scope = failure.reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" || text.contains("insufficient authentication scopes")
+    let disabled = failure.reason == "SERVICE_DISABLED" || text.contains("oauth client is not authorized")
+        || text.contains("serviceusage")
+    if status == 400 && unsupported {
+        return InteractionsError { message: "$message $excluded", final: true }
+    }
+    if status == 400 && location {
+        return InteractionsError {
+            message: "$message Check supported regions: https://ai.google.dev/gemini-api/docs/available-regions",
+            final: true,
+        }
+    }
+    let hint = if status == 401 || (status == 403 && scope) {
+        "Run /login to sign in again."
+    } else if status == 403 && disabled {
+        "The Google AI Ultra plan is currently unavailable in Bloodborne."
+    } else if status == 402 || status == 403 {
+        "Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key."
+    } else {
+        return InteractionsError { message }
+    }
+    InteractionsError { message: "$message $hint" }
+}
+
+priv fn ultra_retry_seconds(headers: Vec<Header>, now_ms: i64) -> Option<u64> {
+    let text = header_value(headers, "retry-after") ?? ""
+    if text.is_empty() { return .None }
+    if leading_number(text) is .Some(seconds) {
+        return .Some(std.f64.min(seconds, 31_536_000.0).to_u64())
+    }
+    if now_ms > 0 {
+        if http_date_ms(text) is .Some(at) {
+            let ms = if at > now_ms { (at - now_ms).to_u64() } else { 0 }
+            return .Some(std.num.min(ms / 1000, 31_536_000))
+        }
+    }
+    .None
+}
+
+priv fn ultra_limit(failure: UltraFailure, text: str, message: str, excluded: str, headers: Vec<Header>, now_ms: i64) -> InteractionsError {
+    let wait = ultra_retry_seconds(headers, now_ms)
+    let seconds = wait ?? 0
+    let explained = (text.contains("reached your monthly ") || text.contains("reached today's "))
+        && (text.contains("allowance") || text.contains("limit"))
+    let period = text.contains("rate limit exceeded") && (text.contains(" per month)") || text.contains(" per day)"))
+    let upgrade = text.contains("please upgrade your tier") && !text.contains("please retry in") && wait.is_none()
+    let zero_text = text.contains("(limit: 0 ") || text.contains("(limit: 0)") || text.contains("(limit: 0,")
+    if (period && zero_text) || (!explained && (failure.zero_limit || (!period && upgrade))) {
+        return InteractionsError { message: "$message $excluded", final: true }
+    }
+    // Google sends a short default wait even when it has no reset time.
+    if !explained && !period && !failure.allowance && seconds < 300 { return InteractionsError { message: message.clone() } }
+    let guide = "Learn more: https://ai.dev/connect"
+    if explained {
+        let reset = if seconds >= 300 { "Resets in ${ultra_duration(seconds)}. " } else { "" }
+        return InteractionsError { message: "$message $reset$guide", final: true }
+    }
+    let reset = if seconds >= 300 { " (resets in ${ultra_duration(seconds)})" } else { "" }
+    let hint = "Monthly Google AI Ultra allowance reached$reset. Use a Gemini API key until then. $guide"
+    InteractionsError { message: "$message $hint", final: true }
+}
+
+priv fn ultra_duration(seconds: u64) -> str {
+    let minutes = 1 + (seconds - 1) / 60
+    let hours = minutes / 60
+    if hours >= 24 { return "${hours / 24}d ${hours % 24}h" }
+    if hours > 0 { return "${hours}h ${minutes % 60}m" }
+    "${minutes}m"
+}

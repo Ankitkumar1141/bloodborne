@@ -1,0 +1,176 @@
+// Stateless Interactions requests and recorded step shapes, without a provider connection.
+namespace ai
+
+priv fn interactions_model() -> wire.Model {
+    let model = test_model("google-interactions", "google-ai-ultra", "gemini-4-hydrogen")
+    model.base_url = "https://generativelanguage.googleapis.com/v1beta"
+    model.thinking_map = r#"{"off":null,"minimal":null,"low":"low","xhigh":"xhigh"}"#
+    model
+}
+
+test "google-interactions uses the bearer header and a stateless typed transcript" {
+    let model = interactions_model()
+    let req = audit_request(model, "minimal")
+    req.temperature = .Some(0.75)
+    req.max_tokens = .Some(256)
+    req.tool_choice = .Any
+    req.messages.push(.System { text: "Update", at_ms: 4 })
+    let auth = Auth { headers: [
+        Header { name: "Authorization", value: "Bearer made-up-token" },
+        Header { name: "x-goog-api-key", value: "not-a-key" },
+        Header { name: "Host", value: "elsewhere.invalid" },
+    ] }
+    let made = interactions_request(req, auth, "1.2.3")
+    assert made.is_ok()
+    let .Ok(call) = made else { return }
+    assert call.method == "POST" && call.url == "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota"
+    assert header_value(call.headers, "authorization") == .Some("Bearer made-up-token")
+    assert header_value(call.headers, "user-agent") == .Some("bloodborne/1.2.3")
+    assert header_value(call.headers, "content-type") == .Some("application/json")
+    assert header_value(call.headers, "accept") == .Some("text/event-stream")
+    assert call.headers.len() == 4
+    assert same_json(call.body, r#"{
+        "model":"gemini-4-hydrogen","store":false,"stream":true,"system_instruction":"You are helpful.\n\nUpdate",
+        "tools":[{"type":"function","name":"read","description":"Read a file",
+            "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],
+        "generation_config":{"thinking_level":"low","thinking_summaries":"auto","max_output_tokens":256,"tool_choice":"any"},
+        "input":[
+            {"type":"user_input","content":[{"type":"text","text":"hi"}]},
+            {"type":"thought","signature":"c2ln","summary":[{"type":"text","text":"plan"}]},
+            {"type":"model_output","content":[{"type":"text","text":"reading"}]},
+            {"type":"function_call","id":"call_1","name":"read","arguments":{"path":"a.txt"}},
+            {"type":"function_result","call_id":"call_1","name":"read","result":"data"},
+            {"type":"user_input","content":[{"type":"text","text":"again"}]}]
+    }"#)?
+}
+
+test "google-interactions refuses a key or a missing or malformed bearer credential" {
+    let req = audit_request(interactions_model(), "off")
+    assert interactions_request(req, Auth { api_key: "made-up-key" }, "1").is_err()
+    for value in ["", "Basic bad", "Bearer ", "Bearer token\r\nHost: other.invalid"] {
+        let auth = Auth { headers: [Header { name: "authorization", value: value.clone() }] }
+        assert interactions_request(req, auth, "1") is .Err(why) && why == ULTRA_LOGIN
+    }
+}
+
+test "google-interactions replays images and signs foreign calls only once per turn" {
+    let model = interactions_model()
+    let image = wire.Block.Image { data: "aW1n", mime: "image/png" }
+    let earlier = reply_from(gemini("gemini-3"), [
+        .Thinking { text: "private", signature: .Some("foreign") },
+        .Text { text: "A" }, .Text { text: "B" },
+        .Call(wire.ToolCall { id: "id|1", name: "read", args: "{}" }),
+        .Call(wire.ToolCall { id: "c2", name: "read", args: "bad" }),
+    ])
+    let req = wire.Request {
+        model: model.clone(), system: "", tools: [read_tool()], tool_choice: .Never,
+        messages: [
+            .User { content: [image.clone(), .Text { text: "hi" }], at_ms: 1 }, .Assistant(earlier),
+            .ToolResult(wire.ToolResult { call_id: "id|1", tool: "read", is_error: true,
+                content: [.Text { text: "line1" }, image, .Text { text: "line2" }] }),
+            result("c2", "ok"),
+        ],
+    }
+    let body = settings(interactions_body(req))
+    assert same_json(child(body, "input").encode(), r#"[
+        {"type":"user_input","content":[{"type":"image","mime_type":"image/png","data":"aW1n"},{"type":"text","text":"hi"}]},
+        {"type":"model_output","content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]},
+        {"type":"thought","signature":"skip_thought_signature_validator"},
+        {"type":"function_call","id":"id|1","name":"read","arguments":{}},
+        {"type":"function_call","id":"c2","name":"read","arguments":{}},
+        {"type":"function_result","call_id":"id|1","name":"read","result":[
+            {"type":"text","text":"line1\nline2"},{"type":"image","mime_type":"image/png","data":"aW1n"}],"is_error":true},
+        {"type":"function_result","call_id":"c2","name":"read","result":"ok"}]"#)?
+    let config = child(body, "generation_config")
+    assert word(config, "thinking_level", "") == "low" && word(config, "tool_choice", "") == "none"
+    req.model.images = false
+    let plain = interactions_body(req)
+    assert !plain.contains("aW1n") && plain.contains(USER_IMAGE_LEFT_OUT) && plain.contains(TOOL_IMAGE_LEFT_OUT)
+}
+
+test "google-interactions maps interleaved steps, signed thoughts, arguments and usage" {
+    let d = Decoder.of(interactions_model())
+    let stream = std.text.join([
+        gem(r#"{"event_type":"step.start","index":0,"step":{"type":"google_search_call"}}"#),
+        gem(r#"{"event_type":"step.start","index":4,"step":{"type":"thought","signature":"c"}}"#),
+        gem(r#"{"event_type":"step.delta","index":4,"delta":{"type":"thought_summary","content":{"type":"text","text":"Plan"}}}"#),
+        gem(r#"{"event_type":"step.start","index":5,"step":{"type":"model_output"}}"#),
+        gem(r#"{"event_type":"step.delta","index":4,"delta":{"type":"thought_signature","signature":"2l"}}"#),
+        gem(r#"{"event_type":"step.delta","index":5,"delta":{"type":"text","text":"Hi"}}"#),
+        gem(r#"{"event_type":"step.delta","index":4,"delta":{"type":"thought_signature","signature":"n"}}"#),
+        gem(r#"{"event_type":"step.stop","index":4}"#),
+        gem(r#"{"event_type":"step.stop","index":5}"#),
+        gem(r#"{"event_type":"step.delta","index":5,"delta":{"type":"text","text":"late"}}"#),
+        gem(r#"{"event_type":"step.start","index":7,"step":{"type":"function_call","id":"c1","name":"read","arguments":{}}}"#),
+        gem(r#"{"event_type":"step.delta","index":7,"delta":{"type":"arguments_delta","arguments":"{\"path\":"}}"#),
+        gem(r#"{"event_type":"step.delta","index":7,"delta":{"type":"arguments_delta","arguments":"\"a\"}"}}"#),
+        gem(r#"{"event_type":"step.stop","index":7}"#),
+        named("interaction.completed", r#"{"event_type":"interaction.completed","interaction":{"id":"i1","status":"requires_action","usage":{"total_tokens":184,"total_input_tokens":114,"total_cached_tokens":10,"total_output_tokens":26,"total_thought_tokens":44}}}"#),
+        named("done", "[DONE]"),
+        gem(r#"{"event_type":"error","error":{"message":"late"}}"#),
+    ], "")
+    assert shape(play(mut d, stream)) == r#"thinking 0 Plan|text 1 Hi|end 0|end 1|call 2 c1 read|args 2 {"path":|args 2 "a"}|end 2"#
+    let m = d.message(1)
+    assert m.stop == .ToolUse && m.raw_stop == .Some("requires_action") && m.response_id == .Some("i1")
+    assert m.content[0] is .Thinking { text, signature, .. } && text == "Plan" && signature == .Some("c2ln")
+    assert m.content[1] is .Text { text, .. } && text == "Hi"
+    assert m.content[2] is .Call(c) && c.args == r#"{"path":"a"}"# && c.id == "c1"
+    assert m.usage.input == 104 && m.usage.cache_read == 10 && m.usage.output == 70 && m.usage.reasoning == .Some(44)
+    assert m.usage.total == 184 && m.usage.cost.total > 0.0
+}
+
+test "google-interactions requires completion and preserves stream failures" {
+    let cut = Decoder.of(interactions_model())
+    let partial = std.text.join([
+        named("step.start", r#"{"index":0,"step":{"type":"model_output"}}"#),
+        named("step.delta", r#"{"index":0,"delta":{"type":"text","text":"partial"}}"#),
+        named("done", "[DONE]"),
+    ], "")
+    assert shape(play(mut cut, partial)) == "text 0 partial"
+    assert cut.message(0).error == .Some("Google stream ended before interaction.completed")
+    let failed = read_all("google-interactions", [("", r#"{"event_type":"error","error":{"message":"denied"}}"#)])
+    assert failed.stop == .Error && failed.error == .Some("denied")
+    let malformed = read_all("google-interactions", [("step.delta", "not JSON")])
+    assert malformed.stop == .Error
+    for (status, stop) in [("completed", wire.StopReason.Stop), ("incomplete", .Length), ("failed", .Error), ("cancelled", .Error)] {
+        let message = read_all("google-interactions", [("interaction.completed", "{\"interaction\":{\"status\":\"$status\"}}")])
+        assert message.stop == stop && message.raw_stop == .Some(status.clone()) && message.response_id.is_none()
+    }
+    let plain_err = read_all("google-interactions", [("error", "upstream reset")])
+    assert plain_err.stop == .Error && plain_err.error == .Some("upstream reset")
+    let empty_err = read_all("google-interactions", [("error", "")])
+    assert empty_err.stop == .Error && empty_err.error == .Some("Google stream error")
+    let no_thought = read_all("google-interactions", [("interaction.completed", r#"{"interaction":{"id":"","status":"completed","usage":{"total_input_tokens":5,"total_output_tokens":3}}}"#)])
+    assert no_thought.response_id.is_none() && no_thought.usage.reasoning.is_none() && no_thought.usage.output == 3
+}
+
+test "google identity headers send x-goog-api-client on google and google-vertex only" {
+    let g = identity_headers(test_model("google-generative-ai", "google", "gemini-4-neon"), "", "0.5.0")
+    assert header_value(g, "x-goog-api-client") == .Some("bloodborne/0.5.0")
+    let v = identity_headers(test_model("google-vertex", "google-vertex", "gemini-4-neon"), "", "0.5.0")
+    assert header_value(v, "x-goog-api-client") == .Some("bloodborne/0.5.0")
+    let u = identity_headers(interactions_model(), "", "0.5.0")
+    assert header_value(u, "x-goog-api-client").is_none()
+    let oc = identity_headers(test_model("google-generative-ai", "opencode-go", "gemini-4-neon"), "", "0.5.0")
+    assert header_value(oc, "x-goog-api-client").is_none()
+}
+
+test "google-interactions omits unmatched Only tool choice and empty steps" {
+    let model = interactions_model()
+    let req = wire.Request {
+        model: model.clone(), system: "", tools: [read_tool()], tool_choice: .Only { name: "missing" },
+        messages: [
+            .User { content: [.Thinking { text: "skip", signature: .None, redacted: false }], at_ms: 1 },
+            .User { content: [.Text { text: "hi" }], at_ms: 2 },
+            .Assistant(reply_from(model, [
+                .Thinking { text: "   ", signature: .None, redacted: true },
+                .Text { text: "A" }, .Image { data: "x", mime: "image/png" }, .Text { text: "B" },
+            ])),
+        ],
+    }
+    let body = settings(interactions_body(req))
+    assert body.get_view("tools").is_none() && child(body, "generation_config").get_view("tool_choice").is_none()
+    assert same_json(child(body, "input").encode(), r#"[
+        {"type":"user_input","content":[{"type":"text","text":"hi"}]},
+        {"type":"model_output","content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}]"#)?
+}

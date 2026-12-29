@@ -18,7 +18,7 @@ blood build app --release -o out/bloodborne
 
 From the repository root, `scripts/verify-native.sh` runs the full check that CI runs, and `scripts/build-blood-release.sh` packages an archive with `SHA256SUMS` in `blood/out/release/`. Published archives come from the CI workflow on Ubuntu 24.04, so they run on older systems than an archive built on a rolling distribution.
 
-The model catalog is in the binary. A folder of model data replaces it: the one in `BLOODBORNE_DATA_DIR`, or a `data` folder beside the binary that contains `.manifest.json`. The data comes from Pi, whose `packages/ai` generates `src/providers/data`. The models an installed `agy` offers are added from its Agent Client Protocol session catalog, with a built-in list when it cannot answer. To rebuild the catalog in the binary:
+The model catalog is in the binary. A folder of model data replaces it: the one in `BLOODBORNE_DATA_DIR`, or a `data` folder beside the binary that contains `.manifest.json`. The data comes from Pi, whose `packages/ai` generates `src/providers/data`. The models an installed `agy` offers are read from its Agent Client Protocol session catalog and cached in `antigravity-models.json` for 6 hours (`BLOODBORNE_REFRESH_MODELS=1` bypasses the cache), with a built-in fallback list when it cannot answer. To rebuild the catalog in the binary:
 
 ```bash
 blood run catalog.main -- <pi checkout>/packages/ai/src/providers/data ai/models/catalog_data.blood
@@ -51,7 +51,7 @@ Use `/login` in a session, or `bloodborne auth login <provider>` in a shell. The
 - `--browser` always uses the link that comes back to this machine.
 - `--api-key` reads a key from stdin.
 - `bloodborne auth list` shows every provider, what it takes and whether a credential is stored.
-- `bloodborne auth logout <provider>` removes a credential.
+- `bloodborne auth logout <provider>` removes a stored credential locally (and for `google-ai-ultra`, sends a best-effort revocation request for Bloodborne's own client).
 
 Credentials are shared with Pi in `auth.json`. The notes about each provider are in `ai/auth/provider_notes.blood`. Keep them to what this program does or the provider documents.
 
@@ -66,9 +66,25 @@ Amazon Bedrock is not in the list, because it has no sign-in here. It reads `AWS
 | OpenRouter | `auth login openrouter`, or its API key. Signing in creates a lasting key: `/logout` forgets it here, and you delete it at OpenRouter. |
 | OpenCode Go, Z.AI, Qwen, Xiaomi | Save the plan's API key under `opencode-go`, `zai`, `zai-coding-cn`, `qwen-token-plan*`, or `xiaomi-token-plan-*` |
 | OpenCode Go in Claude Code | `bloodborne claude-go` runs your installed `claude` using your saved `opencode-go` key. Everything after it goes to `claude`, like `--model kimi-k3`. Claude Code's settings are not changed. |
+| Google AI Ultra (direct) | [Configure an approved client](#google-ai-ultra), then `auth login google-ai-ultra`. No `agy` needed. |
 | Google AI (Pro / Ultra) | Install `agy` and run `agy login`. Its subscription models appear in `/model` as `antigravity/<model>` and run with Bloodborne's tools; `/model` from `gemini` is not offered. Or ask for Antigravity or Gemini in Build mode; those take whole tasks. |
 | Claude | Install `claude` and run `claude auth login`. Pick a Claude model with `/model` or `--model anthropic/claude-opus-5-6`, or ask another model to hand Claude a task. With an Anthropic API key, from `ANTHROPIC_API_KEY` or `/login`, Bloodborne calls the API instead. |
 | GitHub Copilot | Install `copilot`, run `copilot login`, and ask for Copilot in Build mode. It takes whole tasks and is not in `/model`. |
+
+### Google AI Ultra
+
+Google approves Desktop app clients separately for AI Ultra ([pilot overview](https://ai.dev/connect)). A plan alone, a Gemini API key or an ordinary Google OAuth client is not enough. Bloodborne does not ship client credentials or reuse another app's grant—any foreign `google-ai-ultra` entry in the shared `auth.json` whose `clientId` does not match `BLOODBORNE_ULTRA_CLIENT_ID` is ignored. Forks and other distributions must register their own Google-approved client.
+
+If you have a client approved for Bloodborne, set `BLOODBORNE_ULTRA_CLIENT_ID` and `BLOODBORNE_ULTRA_CLIENT_SECRET` in Bloodborne's process environment for both login and automatic refresh. Then run:
+
+```bash
+bloodborne auth login google-ai-ultra
+bloodborne --model google-ai-ultra/gemini-4-hydrogen
+```
+
+Or use `/login` and `/model`. Sign in uses OAuth 2.0 loopback (`http://127.0.0.1:<port>/oauth2callback`) with PKCE (`S256`) and P-256 ES256 DPoP proofs against `https://accounts.google.com/o/oauth2/v2/auth` and `https://oauth2.googleapis.com/token` (scopes: `openid email profile https://www.googleapis.com/auth/generative-language.peruserquota`), sending stateless (`store: false`) model requests to `https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota`. If the browser is on another machine, paste the complete redirect URL into Bloodborne. Google requires reconnecting every 7 days. [Google's Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services) apply: Google may log and review prompts and responses; do not use for confidential code (use a Gemini API key for Paid Services terms).
+
+The `google-ai-ultra` entry in the shared `auth.json` holds the tokens, client ID and private DPoP key (mode `0600`), never the client secret. Signing in replaces any previous entry for this provider, including Pi's; use a separate `PI_CODING_AGENT_DIR` to keep both sign-ins. To sign out, run `/logout google-ai-ultra` or `bloodborne auth logout google-ai-ultra` (removes local credentials and sends a best-effort revocation request to `https://oauth2.googleapis.com/revoke` when the grant belongs to Bloodborne's configured client ID). To disconnect everywhere from your Google Account, remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections). Without an approved client, use `agy login` (`antigravity/<model>`) or a Gemini API key (`google/<model>`) instead.
 
 ## Packages
 
@@ -82,6 +98,7 @@ Amazon Bedrock is not in the list, because it has no sign-in here. It reads `AWS
 | `agent` | Agent loop, turn policy, sessions, compaction, settings, prompts, skills, `task`, `todowrite`, `todoread` | `packages/agent/src`, `packages/coding-agent/src/core` |
 | `vm` | Bounded VM for Hunt Mode (`--tools +blood`): lexer, checker, bytecode, interpreter | `compiler/src` |
 | `front` | Terminal UI plus print, JSON, and RPC modes | `packages/tui/src`, `packages/coding-agent/src/modes` |
+| `front/harness` | Pseudo-terminal and screen test harness for `front` | none |
 | `catalog` | Build tool that packs model data into `ai/models/catalog_data.blood` | `packages/ai/scripts` |
 | `app` | `main`: CLI parsing, server, attach, and wiring | `packages/coding-agent/src/main.ts`, `src/cli` |
 
@@ -129,12 +146,13 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **The profile is shared.** Settings, credentials, skills, prompt templates and sessions come from `~/.pi/agent`, or the folder in `PI_CODING_AGENT_DIR`.
 - **Everything is Blood.** There is no Node process, JavaScript engine or Rust binary. Tests start their local servers in Blood too.
 - **`curl` carries HTTPS by default.** Blood documents its own TLS as unaudited and not for production, and these requests carry API keys. Secrets go to `/usr/bin/curl` on stdin, never in arguments. `BLOODBORNE_TRANSPORT=native` opts in to Blood's TLS.
-- **Shell commands do not get provider keys.** `bash` and `!` commands run without variables such as `ANTHROPIC_API_KEY`, and without `BLOODBORNE_SERVER_TOKEN`.
-  - `"shellApiKeys": true` in your user-level `settings.json` passes the provider keys on. A project cannot set it.
+- **Shell commands do not get provider keys.** `bash` and `!` commands run without variables such as `ANTHROPIC_API_KEY`, `BLOODBORNE_ULTRA_CLIENT_SECRET` and `BLOODBORNE_SERVER_TOKEN`.
+  - `"shellApiKeys": true` in your user-level `settings.json` passes the provider API keys on, while still hiding `BLOODBORNE_SERVER_TOKEN` and `BLOODBORNE_ULTRA_CLIENT_SECRET`. A project cannot set it.
   - Hand-off agents keep the keys, because they sign in with them. AWS access keys and variables that `models.json` names are passed on.
   - This stops keys from ending up in output by accident. It is not a sandbox: a command runs as you and can read `auth.json`.
-- **Requests say who sent them.** `User-Agent` and gateway attribution say `bloodborne`, never another product.
+- **Requests say who sent them.** `User-Agent` and gateway attribution say `bloodborne`, never another product (including `x-goog-api-client: bloodborne/<version>` on `google` and `google-vertex`).
   - The Codex sign-in uses the public client ID of OpenAI's Codex CLI, with `bloodborne` as the originator. OpenAI could stop accepting that.
+  - Google AI Ultra never reuses another app's OAuth client ID or grant.
   - GitHub Copilot sign-in is left out, because it needs VS Code's headers. Use the `copilot` tool instead.
   - Anthropic subscription tokens (`sk-ant-oat*`) are refused. Use an API key or Anthropic's `claude`.
 - **Blood CLI tools replace `grep`, `find` and `ls`.** `bgrep`, `bfd`, `bdu`, `bjq` and `bawk` start directly, without a shell and with an empty environment.
@@ -156,7 +174,8 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **Every tool states what it can do.** `wire.ToolSpec.access` has no default, and `Access.allowed_in` says what each mode allows. Plan mode and `explore` subagents turn off `edit`, `write`, `bash`, MCP tools and hand-offs.
   - A server's own `readOnlyHint` does not count, unless your user-level `mcp.json` has `"trustReadOnlyHint": true` for it. A project cannot set that.
   - Plan and Ask mode are checks at run time, not a sandbox. `bash`, MCP servers and hand-off agents are separate programs that Blood's types do not confine.
-- **No Google AI Ultra sign-in.** Pi's OAuth client for it stays out of this repository, and Google limits that sign-in to approved apps. The `antigravity` tool and provider run Google's own `agy`, unmodified and with its own sign-in, which Bloodborne never reads. The provider speaks ACP to `agy acp` and offers the session's tools over MCP; `agy`'s own permission settings still apply to its own tools.
+- **Google AI Ultra.** Direct sign-in requires a Google-approved client for Bloodborne and falls under [Google's Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services). HTTPS still runs through `/usr/bin/curl` by default; only the local P-256 ES256 DPoP proof signature uses a helper from Blood's `tls` package (with private key buffers zeroed after use). Model requests send `store: false` and carry a bearer token only to Google's Interactions endpoint. `models.json` cannot override this provider.
+- **Antigravity.** The `antigravity` tool and provider run Google's own `agy`, unmodified and with its own sign-in, which Bloodborne never reads. The provider speaks ACP to `agy acp` and offers the session's tools over MCP; `agy`'s own permission settings still apply to its own tools (`acp.autoApproveTools` applies only to `acp.agents`, not `agy acp`).
   - **`agy` can go around Plan and Ask mode.** With `"toolPermission": "always-proceed"` in `agy`'s own settings, it edits files and runs commands with its own tools without asking, in every mode. Where it does ask, Bloodborne refuses.
 - **ACP agents bring their own tools.** Agents under `acp.agents` in `settings.json` (`command`, `args`, `env`) appear in `/model` as `acp/<id>`. When one asks to use a tool that is not Bloodborne's, the answer is no. `"acp": {"autoApproveTools": true}` in your user-level settings makes it yes, in Plan and Ask mode too. A project cannot set that. Whether an agent asks at all is up to the agent.
 - **No Claude plan sign-in.** Anthropic does not let other programs use it. Bloodborne runs Anthropic's own `claude`, unmodified and with its own sign-in, which it never reads.
@@ -168,11 +187,12 @@ The fakes that `agent` tests share are in `agent/testing`.
 
 ## Features in the Port
 
-- **Providers:** `anthropic-messages`, `openai-completions`, `openai-responses`, `openai-codex-responses`, `google-generative-ai`, `google-vertex`, `azure-openai-responses`, `bedrock-converse-stream` and `mistral-conversations`, plus your own endpoints in `models.json`.
+- **Providers:** `anthropic-messages`, `openai-completions`, `openai-responses`, `openai-codex-responses`, `google-generative-ai`, `google-interactions`, `google-vertex`, `azure-openai-responses`, `bedrock-converse-stream` and `mistral-conversations`, plus your own endpoints in `models.json`.
 - **MCP:** Stdio and Streamable HTTP servers from your `mcp.json` and a trusted project's, exposure rules, resources and `tool_search`. `bloodborne mcp <list|add|remove>` manages them, and `--no-mcp` skips them.
 - **Commands:** `/tree`, `/fork`, `/clone`, `/resume`, `/compact`, `/export`, `/share`, `/trust`, `/login`, `/logout`, `/model`, `/scoped-models`, `/thinking`, `/settings`, `/theme`, `/reload`, `/changelog` and `/bug`. `/hotkeys` shows the keys, which `keybindings.json` can change.
 - **Themes:** `blood` (default on dark terminals), `light` (default on light ones), `yharnam`, `clocktower`, `hunters-dream` and `dark`.
 - **Fullscreen:** The default. The session is a centered column of at most 120 cells, under a title that stays at the top. `"tuiMode": "regular"` in `settings.json`, or `/settings`, keeps the session in the terminal's own scrollback, at its full width.
+- **Text selection:** In fullscreen, drag with the left mouse button, double-click a word or triple-click a row. Releasing the button copies the selection through OSC 52 if your terminal allows it. To copy only on `Ctrl+C` or `Ctrl+X`, turn off **Copy on select (fullscreen)** in `/settings` (`"fullscreenCopyOnSelect": false`). `Esc` clears a selection. Regular mode uses the terminal's own selection.
 - **Modes:** Start with `--plan`, `--ask` or `--agent <build|ask|plan>`. Switch with `/plan`, `/ask`, `/build`, `/mode` or `Tab`, or over RPC with `set_agent_mode`. The line below the editor shows `Plan`, `Ask` or `Build`.
 - **Compaction:** In `settings.json`, `compaction.model` selects the model that summarizes the session. It defaults to the current model. `compaction.thinking` defaults to `low` even when the session uses `xhigh`.
 - **Subagents:** `task` starts an `explore` subagent, which has Plan mode's tools, or a `general` one, which has the current mode. Each gets up to 15 turns. If the last turn calls tools or has no text, the subagent gets one more turn without tools to summarize its findings. Subagents can run beside others and cannot start their own. `--tools` and `--exclude-tools` apply to `task` too.
@@ -188,7 +208,7 @@ The fakes that `agent` tests share are in `agent/testing`.
   - `--port 0` picks a free port. The address is printed to stdout.
   - A client is cut off once 16 MiB wait for it.
 - **`attach <url> [--token <secret>]`:** Connects the terminal interface, or print, JSON or RPC mode, to a running `serve`. Quitting it does not stop the server.
-- **`doctor`:** Checks the transport, the Blood CLI tools, the shell, `gh`, settings, models, hand-off agents, `claude-go` and MCP servers.
+- **`doctor`:** Checks the transport, the Blood CLI tools, `blood-bank`, the `blood` compiler, the shell, `gh`, settings, models, hand-off agents, `claude-go` and MCP servers.
 - **`completions <bash|zsh|fish>`:** Prints a shell completion script.
 
 ## Not ported

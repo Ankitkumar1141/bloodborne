@@ -1,0 +1,81 @@
+// Google AI Ultra binds a refresh token to this P-256 key. Only the public JWK goes on the wire.
+namespace ai
+
+priv fn dpop_public(d: [u8; 32]) -> std.json.ObjectBuilder {
+    // Uncompressed SEC1 point: 04 || X || Y, each coordinate 32 bytes.
+    let point: [u8; 65] = [0; 65]
+    tls.p256_public_into(d, mut point)
+    let key = std.json.object()
+    key.push("kty", .Str("EC"))
+    key.push("crv", .Str("P-256"))
+    key.push("x", .Str(std.enc.base64_str(point[1..33], .UrlNoPad)))
+    key.push("y", .Str(std.enc.base64_str(point[33..65], .UrlNoPad)))
+    key
+}
+
+priv fn new_dpop_key() -> std.Result<std.json.Value, str> needs { std.sys.Random } {
+    // A draw outside the scalar range is rare. Bound retries in case the random source is broken.
+    for _ in 0..8u64 {
+        let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => return .Err("Cannot draw a DPoP key") }
+        defer std.crypto.Wipe.wipe_in_place(mut bytes)
+        let d: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero(mut d)
+        if bytes.len() != 32 { return .Err("Cannot draw a DPoP key") }
+        let _ = std.slice.copy_bytes(mut d, bytes)
+        if !tls.p256_scalar_valid(d) { continue }
+        let key = dpop_public(d)
+        key.push("d", .Str(std.enc.base64_str(d, .UrlNoPad)))
+        return .Ok(key.finish())
+    }
+    .Err("Cannot draw a DPoP key")
+}
+
+// The TLS signer returns DER. ES256 needs R || S, without sign octets and left-padded to 32 bytes each.
+priv fn dpop_signature(der: [u8]) -> str fails { tls.BadDer } {
+    let reader = tls.DerReader.new(der)
+    let sequence = reader.expect(der, 0x30)?
+    reader.finish()?
+    let pair = reader.enter(sequence)?
+    let raw: [u8; 64] = [0; 64]
+    for end in [32u64, 64u64] {
+        let part = tls.der_uint(der, pair.expect(der, 0x02)?)?
+        let start = part.off.to_u64()
+        let size = part.len.to_u64()
+        if size > 32 { fail tls.BadDer { at: start } }
+        let _ = std.slice.copy_bytes(mut raw[end - size..end], der[start..start + size])
+    }
+    pair.finish()?
+    std.enc.base64_str(raw, .UrlNoPad)
+}
+
+priv fn dpop_proof(key: std.json.Value, url: str, jti: str, nonce: str, iat: i64) -> std.Result<str, str> {
+    let invalid = "Invalid DPoP key"
+    let .Some(field) = key.get_view("d") else { return .Err(invalid) }
+    let .Some(encoded) = field.as_str_view() else { return .Err(invalid) }
+    let d: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut d)
+    let decoded = try std.enc.base64_decode_into(encoded, .UrlNoPad, mut d)
+    if !(decoded is .Ok(32)) || !tls.p256_scalar_valid(d) { return .Err(invalid) }
+    // Check the stored public fields against the private key, never copying extra fields into the proof.
+    let jwk = dpop_public(d).finish()
+    for name in ["kty", "crv", "x", "y"] {
+        if word(key, name, "") != word(jwk, name, "") { return .Err(invalid) }
+    }
+    let header = std.json.object()
+    header.push("typ", .Str("dpop+jwt"))
+    header.push("alg", .Str("ES256"))
+    header.push("jwk", jwk)
+    let claims = std.json.Writer.new()
+    claims.begin_object()
+    claims.field_str("jti", jti)
+    if !nonce.is_empty() { claims.field_str("nonce", nonce) }
+    claims.field_str("htm", "POST")
+    claims.field_str("htu", url)
+    claims.field_i64("iat", iat)
+    claims.end_object()
+    let input = "${std.enc.base64_str(header.finish().encode(), .UrlNoPad)}.${std.enc.base64_str(claims.view_of(), .UrlNoPad)}"
+    // The signer derives its own nonce deterministically (RFC 6979), unrelated to the server's nonce.
+    let der = tls.ecdsa_p256_sign(d, std.crypto.sha256(input))
+    let .Ok(signature) = try dpop_signature(der) else { return .Err("Cannot encode DPoP signature") }
+    .Ok("$input.$signature")
+}

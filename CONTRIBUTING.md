@@ -8,7 +8,7 @@ Bloodborne is an MIT-licensed fork of [Pi](https://pi.dev) v1.9.1 ([`earendil-wo
 - Keep issues and pull requests short, concrete, and reproducible.
 - Follow the rules in [`AGENTS.md`](AGENTS.md) and [`blood/AGENTS.md`](blood/AGENTS.md).
 - Do not use emojis in commits, issues, pull request comments, or code.
-- Keep provider attribution honest. Do not add upstream Pi, GitHub Copilot, or Claude subscription OAuth spoofing.
+- Keep provider attribution honest. Do not add upstream Pi, Google AI Ultra, GitHub Copilot, or Claude subscription OAuth spoofing, and do not bundle third-party OAuth client credentials.
 - Keep `blood/` 100% native Blood, with no Node sidecar or JavaScript engine.
 
 ## Verification

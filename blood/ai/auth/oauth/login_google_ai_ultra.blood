@@ -1,0 +1,154 @@
+// Google AI Ultra: a Desktop app client approved for this application, with PKCE and DPoP.
+namespace ai
+
+priv const ULTRA_ID_VARIABLE: str = "BLOODBORNE_ULTRA_CLIENT_ID"
+pub const ULTRA_SECRET_VARIABLE: str = "BLOODBORNE_ULTRA_CLIENT_SECRET"
+priv const ULTRA_SETUP: str = "Set BLOODBORNE_ULTRA_CLIENT_ID and BLOODBORNE_ULTRA_CLIENT_SECRET for a Desktop app client approved by Google for Bloodborne's AI Ultra access."
+priv const ULTRA_RECONNECT: str = "Reconnect Google AI Ultra with /login."
+priv const ULTRA_AUTHORIZE: str = "https://accounts.google.com/o/oauth2/v2/auth"
+priv const ULTRA_TOKEN: str = "https://oauth2.googleapis.com/token"
+priv const ULTRA_REVOKE: str = "https://oauth2.googleapis.com/revoke"
+priv const ULTRA_REVOKE_IDLE_MS: u64 = 5_000
+priv const ULTRA_QUOTA: str = "https://www.googleapis.com/auth/generative-language.peruserquota"
+priv const ULTRA_TERMS: str = "Google's Unpaid Services terms apply. Google may log and review prompts and responses; do not use for confidential code (use a Gemini API key for Paid Services terms). https://ai.google.dev/gemini-api/terms#unpaid-services"
+
+// The profile is shared with Pi. Never use a grant issued to another application.
+priv fn ultra_credential(entry: std.json.Value, env: Map<str, str>) -> bool {
+    let client = env_value(env, ULTRA_ID_VARIABLE).trim()
+    is_oauth_entry(entry) && !client.is_empty() && word(entry, "clientId", "") == client
+        && !word(entry, "access", "").is_empty() && !env_value(env, ULTRA_SECRET_VARIABLE).trim().is_empty()
+}
+
+priv fn ultra_login(hosts: OAuthHosts, show: wire.LoginStep -> (), reply: () -> wire.LoginReply)
+    -> std.Result<OAuthToken, str>
+    needs { Transport, wire.Abort, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    if hosts.ultra_id.is_empty() || hosts.ultra_secret.is_empty() { return .Err(ULTRA_SETUP) }
+    let (pkce, state) = new_attempt()?
+    let nonce = oauth.new_state() catch { std.os.Errno { .. } => return .Err("No random bytes for the sign-in") }
+    let key = new_dpop_key()?
+    let opened = try oauth.CallbackServer.listen("127.0.0.1", 0)
+    let .Ok(server) = move opened else { return .Err("Could not open a loopback port for Google sign-in") }
+    let redirect = "http://127.0.0.1:${server.port}/oauth2callback"
+    let url = with_params(ULTRA_AUTHORIZE, [
+        ("client_id", hosts.ultra_id.clone()), ("redirect_uri", redirect.clone()), ("response_type", "code"),
+        ("access_type", "offline"), ("scope", "openid email profile $ULTRA_QUOTA"),
+        ("state", state.clone()), ("nonce", nonce.clone()),
+        ("code_challenge", pkce.challenge.clone()), ("code_challenge_method", "S256"),
+    ])
+    show_link(show, "$ULTRA_TERMS\n$PASTE_HINT", url)
+    let answered = try server.await_response(["/oauth2callback"], state, redirect, 600_000,
+        || pasted_line(reply, |line| line.clone()))
+    let response = match answered {
+        .Ok(response) => response.clone(),
+        .Err(refusal) => return .Err(refusal.message.clone()),
+    }
+    show(wire.LoginStep { message: "Finishing Google AI Ultra sign-in..." })
+    // Google requires the S256 digest of the one-use code as the exchange proof's identifier.
+    let proof = dpop_proof(key, ULTRA_TOKEN, oauth.pkce_challenge(response.code), "", now_ms() / 1000)?
+    let grant = ultra_post(hosts, proof, [
+        ("grant_type", "authorization_code"), ("code", response.code.clone()),
+        ("code_verifier", pkce.verifier.clone()), ("redirect_uri", redirect),
+    ])?
+    if grant.status != 200 { return .Err(ultra_refusal(grant)) }
+    if !word(grant.json, "scope", "").split(" ").contains(ULTRA_QUOTA) {
+        return .Err("Google did not grant access to the Google AI Ultra plan.")
+    }
+    if !ultra_identity(word(grant.json, "id_token", ""), hosts.ultra_id, nonce) {
+        return .Err("Google sign-in returned an invalid ID token")
+    }
+    // The exchange nonce is not valid for refreshes.
+    ultra_token(grant.json, "", [("clientId", .Str(hosts.ultra_id.clone())), ("dpopKey", key)])
+}
+
+// Only for an ID token returned directly by Google's TLS token endpoint (OIDC Core 3.1.3.7).
+priv fn ultra_identity(token: str, client: str, nonce: str) -> bool needs { std.sys.Clock } {
+    if client.is_empty() || nonce.is_empty() { return false }
+    let parts = token.split(".")
+    if parts.len() != 3 || parts[0].is_empty() || parts[2].is_empty() { return false }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(parts[1], .UrlNoPad) else { return false }
+    let .Ok(json) = try std.text.from_utf8(bytes) else { return false }
+    let .Ok(claims) = try std.json.Value.parse(json) else { return false }
+    let issuer = word(claims, "iss", "")
+    let .Some(exp) = child(claims, "exp").as_i64() else { return false }
+    (issuer == "https://accounts.google.com" || issuer == "accounts.google.com")
+        && word(claims, "aud", "") == client && word(claims, "nonce", "") == nonce && exp > now_ms() / 1000 - 60
+}
+
+priv fn ultra_post(hosts: OAuthHosts, proof: str, move fields: Vec<(str, str)>) -> std.Result<TokenReply, str>
+    needs { Transport } {
+    fields.push(("client_id", hosts.ultra_id.clone()))
+    fields.push(("client_secret", hosts.ultra_secret.clone()))
+    let headers: Vec<Header> = [Header { name: "DPoP", value: proof.clone() }]
+    oauth_post(ULTRA_TOKEN, "application/x-www-form-urlencoded", headers, form_body(fields))
+}
+
+// Do not repeat a token server's response: it can include fields from the request.
+priv fn ultra_refusal(reply: TokenReply) -> str {
+    match word(reply.json, "error", "") {
+        "invalid_grant" | "unauthorized_client" => ULTRA_RECONNECT,
+        "invalid_client" => ULTRA_SETUP,
+        _ => "Google AI Ultra token request failed (HTTP ${reply.status})",
+    }
+}
+
+priv fn ultra_token(json: std.json.Value, previous: str, move extra: Vec<(str, std.json.Value)>)
+    -> std.Result<OAuthToken, str> needs { std.sys.Clock } {
+    let access = word(json, "access_token", "")
+    let refresh = word(json, "refresh_token", previous)
+    if access.is_empty() || refresh.is_empty() { return .Err("Missing Google AI Ultra token") }
+    let lifetime = seconds_in(json, "expires_in")
+    if lifetime.is_none() && json.get_view("expires_in").is_some() { return .Err("Invalid Google AI Ultra token lifetime") }
+    .Ok(OAuthToken { access, refresh, expires: expiry_after(lifetime ?? 3599.0), extra })
+}
+
+priv fn ultra_refresh(hosts: OAuthHosts, entry: std.json.Value) -> std.Result<OAuthToken, str>
+    needs { Transport, std.sys.Clock, std.sys.Random } {
+    if hosts.ultra_id.is_empty() || hosts.ultra_secret.is_empty() { return .Err(ULTRA_SETUP) }
+    let refresh = word(entry, "refresh", "")
+    if word(entry, "clientId", "") != hosts.ultra_id || refresh.is_empty() { return .Err(ULTRA_RECONNECT) }
+    let key = child(entry, "dpopKey")
+    let nonce = word(entry, "dpopNonce", "")
+    let server_time: Option<i64> = .None
+    // A stale nonce and clock skew can be challenged in either order.
+    for attempt in 0..3 {
+        let bytes = std.sys.Random.bytes(24) catch { std.os.Errno { .. } => return .Err("No random bytes for refresh") }
+        let jti = std.enc.base64_str(bytes, .UrlNoPad)
+        let .Ok(proof) = dpop_proof(key, ULTRA_TOKEN, jti, nonce, server_time ?? (now_ms() / 1000)) else {
+            return .Err(ULTRA_RECONNECT)
+        }
+        let reply = ultra_post(hosts, proof, [("grant_type", "refresh_token"), ("refresh_token", refresh.clone())])?
+        let fresh = (header_value(reply.headers, "dpop-nonce") ?? "").trim()
+        if reply.status == 200 {
+            if !fresh.is_empty() { nonce = fresh.clone() }
+            let extra: Vec<(str, std.json.Value)> = []
+            if !nonce.is_empty() { extra.push(("dpopNonce", .Str(nonce.clone()))) }
+            return ultra_token(reply.json, refresh, move extra)
+        }
+        let error = word(reply.json, "error", "")
+        if attempt == 2 { return .Err(ultra_refusal(reply)) }
+        if error == "use_dpop_nonce" && !fresh.is_empty() && fresh != nonce {
+            nonce = fresh.clone()
+        } else if error == "invalid_dpop_proof" && server_time.is_none() {
+            let .Some(date) = http_date_ms(header_value(reply.headers, "date") ?? "") else { return .Err(ultra_refusal(reply)) }
+            server_time = .Some(date / 1000)
+            if !fresh.is_empty() { nonce = fresh.clone() }
+        } else {
+            return .Err(ultra_refusal(reply))
+        }
+    }
+    .Err(ULTRA_RECONNECT)
+}
+
+// Best-effort revocation for a grant issued to Bloodborne's configured client. Never revokes another
+// application's grant (Pi shares auth.json) and never surfaces tokens or server details.
+priv fn ultra_revoke(hosts: OAuthHosts, entry: std.json.Value) needs { Transport } {
+    if hosts.ultra_id.is_empty() || !is_oauth_entry(entry) { return }
+    if word(entry, "clientId", "") != hosts.ultra_id { return }
+    let refresh = word(entry, "refresh", "")
+    let token: str = if !refresh.is_empty() { refresh } else { word(entry, "access", "") }
+    if token.is_empty() { return }
+    let _ = oauth_post(
+        ULTRA_REVOKE, "application/x-www-form-urlencoded", [],
+        form_body([("token", token)]), ULTRA_REVOKE_IDLE_MS,
+    )
+}

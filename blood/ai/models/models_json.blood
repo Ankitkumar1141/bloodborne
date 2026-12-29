@@ -29,7 +29,14 @@ priv fn parse_models_json(path: str, text: str) -> ModelsJson {
     if !problems.is_empty() {
         return ModelsJson { error: "Invalid models.json schema:\n${std.text.join(problems, "\n")}\n\nFile: $path" }
     }
-    ModelsJson { providers: child(value, "providers") }
+    let providers = child(value, "providers")
+    if providers.get_view("google-ai-ultra") is .None { return ModelsJson { providers } }
+    // Keep subscription requests independent of custom endpoints, headers and API keys.
+    let allowed = std.json.object()
+    for (name, config) in move members(providers) {
+        if name != "google-ai-ultra" { allowed.push(name, config) }
+    }
+    ModelsJson { providers: allowed.finish() }
 }
 
 // Applies each provider's settings. Fails on the first provider that cannot be used.

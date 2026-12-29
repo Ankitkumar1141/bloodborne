@@ -9,6 +9,7 @@ pub const PLAN_USED_UP: str = "You have hit your ChatGPT usage limit"
 
 /// The message for a refused request, worded as each API's client words it.
 pub fn http_error(model: wire.Model, status: u16, body: str) -> str {
+    if model.api == "google-interactions" { return interactions_error(model.id, status, [], body).message }
     let text = std.text.trim(body)
     let value = settings(text)
     if model.api == "anthropic-messages" { return anthropic_error(status, text, value) }

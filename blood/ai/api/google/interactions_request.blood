@@ -1,0 +1,222 @@
+// Google AI Ultra: a stateless Interactions request with the whole transcript as steps.
+namespace ai
+
+priv const INTERACTIONS_TARGET_ERROR: str = "Google AI Ultra requires the official google-interactions endpoint."
+priv const ULTRA_LOGIN: str = "No credentials for provider: google-ai-ultra. Run /login to sign in."
+
+// Bind the credential to both the adapter and its endpoint. A model override must not
+// route the same provider through a different adapter, even one that accepts bearer headers.
+priv fn valid_provider_target(model: wire.Model) -> bool {
+    if model.provider != "google-ai-ultra" && model.api != "google-interactions" { return true }
+    model.provider == "google-ai-ultra" && model.api == "google-interactions"
+        && without_trailing_slash(model.base_url) == ULTRA_BASE_URL
+}
+
+// Only the credential's bearer header goes on the wire, not a key or model-supplied headers.
+priv fn interactions_request(req: wire.Request, auth: Auth, version: str) -> std.Result<HttpCall, str> {
+    let bearer = header_value(auth.headers, "authorization") ?? ""
+    if !bearer.starts_with("Bearer ") || bearer.len() == 7 { return .Err(ULTRA_LOGIN) }
+    for i in 7..bearer.len() {
+        if bearer.byte(i) <= ' ' || bearer.byte(i) >= 127 { return .Err(ULTRA_LOGIN) }
+    }
+    if carries_subscription_token("", auth.headers) { return .Err(SUBSCRIPTION_REFUSED) }
+    let headers = identity_headers(req.model, req.session_id, version)
+    headers.push(Header { name: "authorization", value: bearer })
+    headers.push(Header { name: "accept", value: "text/event-stream" })
+    headers.push(Header { name: "content-type", value: "application/json" })
+    .Ok(HttpCall {
+        url: "$ULTRA_BASE_URL/interactions:createPerUserQuota",
+        headers,
+        body: interactions_body(req),
+    })
+}
+
+priv fn interactions_body(req: wire.Request) -> str {
+    let system = req.system.clone()
+    fold_system_updates(mut system, req.messages)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", req.model.id)
+    w.field_bool("store", false)
+    w.field_bool("stream", true)
+    if !system.is_empty() { w.field_str("system_instruction", system) }
+    let offered: Vec<wire.ToolSpec> = []
+    for t in req.tools {
+        // Interactions has no named choice: require a call and offer just that function.
+        if req.tool_choice is .Only { name } && t.name != name { continue }
+        offered.push(t.clone())
+    }
+    if !offered.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for t in offered {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.field_str("name", t.name)
+            w.field_str("description", t.description)
+            w.key("parameters")
+            put_object(mut w, t.schema)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    put_interactions_config(mut w, req, !offered.is_empty())
+    w.key("input")
+    w.begin_array()
+    for m in transform_messages(req.messages, req.model, .Keep) {
+        match m {
+            .User { content, .. } => put_user_step(mut w, content),
+            .Assistant(a) => put_assistant_steps(mut w, a.content),
+            .ToolResult(r) => put_result_step(mut w, r),
+            .System { .. } | .Shell(_) | .Summary(_) => {}
+        }
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn put_interactions_config(mut w: std.json.Writer, req: wire.Request, has_tools: bool) {
+    // Gemini 4 cannot turn thinking off. Ask for summaries even at its lowest level.
+    let level = clamp_level(req.model, req.thinking)
+    let limit = output_limit(req, req.model)
+    let choice = match req.tool_choice {
+        .Auto => "",
+        .Never => "none",
+        .Any | .Only { .. } => "any",
+    }
+    let choose = has_tools && !choice.is_empty()
+    if level == .Off && limit == 0 && !choose { return }
+    w.key("generation_config")
+    w.begin_object()
+    if level != .Off {
+        w.field_str("thinking_level", google_level(req.model, level))
+        w.field_str("thinking_summaries", "auto")
+    }
+    if limit > 0 { w.field_u64("max_output_tokens", limit) }
+    if choose { w.field_str("tool_choice", choice) }
+    w.end_object()
+}
+
+priv fn put_step_text(mut w: std.json.Writer, text: str) {
+    w.begin_object()
+    w.field_str("type", "text")
+    w.field_str("text", text)
+    w.end_object()
+}
+
+priv fn put_step_image(mut w: std.json.Writer, data: str, mime: str) {
+    w.begin_object()
+    w.field_str("type", "image")
+    w.field_str("mime_type", mime)
+    w.field_str("data", data)
+    w.end_object()
+}
+
+priv fn put_user_step(mut w: std.json.Writer, content: Vec<wire.Block>) {
+    let any = for b in content {
+        if b is .Text { .. } || b is .Image { .. } { break true }
+    } else {
+        false
+    }
+    if !any { return }
+    w.begin_object()
+    w.field_str("type", "user_input")
+    w.key("content")
+    w.begin_array()
+    for b in content {
+        match b {
+            .Text { text, .. } => put_step_text(mut w, text),
+            .Image { data, mime } => put_step_image(mut w, data, mime),
+            _ => {}
+        }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn put_assistant_steps(mut w: std.json.Writer, content: Vec<wire.Block>) {
+    let signed = false
+    let writing = false
+    for b in content {
+        if b is .Text { text, .. } {
+            if text.is_empty() { continue }
+            if !writing {
+                w.begin_object()
+                w.field_str("type", "model_output")
+                w.key("content")
+                w.begin_array()
+                writing = true
+            }
+            put_step_text(mut w, text)
+            continue
+        }
+        if b is .Thinking { text, signature, .. } {
+            let sig = signature ?? ""
+            if sig.is_empty() && text.trim().is_empty() { continue }
+            if writing {
+                w.end_array()
+                w.end_object()
+                writing = false
+            }
+            put_thought_step(mut w, text, sig)
+            if !sig.is_empty() { signed = true }
+        } else if b is .Call(c) {
+            if writing {
+                w.end_array()
+                w.end_object()
+                writing = false
+            }
+            // A tool loop resumed from another model has no Google signature to replay.
+            if !signed {
+                put_thought_step(mut w, "", "skip_thought_signature_validator")
+                signed = true
+            }
+            w.begin_object()
+            w.field_str("type", "function_call")
+            w.field_str("id", c.id)
+            w.field_str("name", c.name)
+            w.key("arguments")
+            put_object(mut w, c.args)
+            w.end_object()
+        }
+    }
+    if writing {
+        w.end_array()
+        w.end_object()
+    }
+}
+
+priv fn put_thought_step(mut w: std.json.Writer, text: str, signature: str) {
+    w.begin_object()
+    w.field_str("type", "thought")
+    if !signature.is_empty() { w.field_str("signature", signature) }
+    if !text.trim().is_empty() {
+        w.key("summary")
+        w.begin_array()
+        put_step_text(mut w, text)
+        w.end_array()
+    }
+    w.end_object()
+}
+
+priv fn put_result_step(mut w: std.json.Writer, r: wire.ToolResult) {
+    let text = joined_text(r.content, "\n")
+    w.begin_object()
+    w.field_str("type", "function_result")
+    w.field_str("call_id", r.call_id)
+    w.field_str("name", r.tool)
+    if has_image(r.content) {
+        w.key("result")
+        w.begin_array()
+        if !text.is_empty() { put_step_text(mut w, text) }
+        for b in r.content {
+            if b is .Image { data, mime } { put_step_image(mut w, data, mime) }
+        }
+        w.end_array()
+    } else {
+        w.field_str("result", text)
+    }
+    if r.is_error { w.field_bool("is_error", true) }
+    w.end_object()
+}

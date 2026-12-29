@@ -14,11 +14,16 @@ pub struct OAuthHosts {
     pub meta: str = "https://auth.meta.com",
     pub meta_api: str = "https://api.meta.ai",
     pub callback_port: u16 = 1455,
+    pub ultra_id: str = "",
+    pub ultra_secret: str = "",
 }
 
 /// The hosts for an environment. Only Kimi's can be moved, by the variables the TypeScript build reads.
 pub fn oauth_hosts(env: Map<str, str>) -> OAuthHosts {
-    let hosts = OAuthHosts {}
+    let hosts = OAuthHosts {
+        ultra_id: env_value(env, ULTRA_ID_VARIABLE).trim(),
+        ultra_secret: env_value(env, ULTRA_SECRET_VARIABLE).trim(),
+    }
     let given = env_value(env, "KIMI_CODE_OAUTH_HOST")
     let kimi: str = if given.is_empty() { env_value(env, "KIMI_OAUTH_HOST") } else { given.clone() }
     if !kimi.is_empty() {
@@ -33,6 +38,7 @@ pub fn oauth_hosts(env: Map<str, str>) -> OAuthHosts {
 priv struct TokenReply {
     status: u16,
     json: std.json.Value,
+    headers: Vec<Header>,
 }
 
 priv fn reply_ok(reply: TokenReply) -> bool {
@@ -40,8 +46,9 @@ priv fn reply_ok(reply: TokenReply) -> bool {
 }
 
 // POSTs `body`. The error never holds the body or a header.
-priv fn oauth_post(url: str, content_type: str, extra: Vec<Header>, body: str)
-    -> std.Result<TokenReply, str> needs { Transport } {
+priv fn oauth_post(
+    url: str, content_type: str, extra: Vec<Header>, body: str, idle_ms: u64 = OAUTH_IDLE_MS,
+) -> std.Result<TokenReply, str> needs { Transport } {
     let headers: Vec<Header> = [
         Header { name: "accept", value: "application/json" },
         Header { name: "content-type", value: content_type.clone() },
@@ -49,12 +56,16 @@ priv fn oauth_post(url: str, content_type: str, extra: Vec<Header>, body: str)
     ]
     for h in extra { set_header(mut headers, h.name, h.value) }
     let status: u16 = 0
+    let response_headers: Vec<Header> = []
     let text = std.bytes.Bytes.new()
     let lost = ""
     try {
-        Transport.send(HttpCall { url: url.clone(), headers, body: body.clone(), idle_ms: OAUTH_IDLE_MS }) { got =>
+        Transport.send(HttpCall { url: url.clone(), headers, body: body.clone(), idle_ms }) { got =>
             match got {
-                .Head { status: code, .. } => status = code,
+                .Head { status: code, headers: received } => {
+                    status = code
+                    response_headers = received.clone()
+                }
                 .Chunk { bytes } => if text.len() < OAUTH_REPLY_LIMIT { text.push_bytes(bytes.view_of()) },
             }
             true
@@ -69,7 +80,7 @@ priv fn oauth_post(url: str, content_type: str, extra: Vec<Header>, body: str)
         .Ok(value) => if value.is_object() { value.clone() } else { std.json.Value.Null },
         .Err(_) => std.json.Value.Null,
     }
-    .Ok(TokenReply { status, json })
+    .Ok(TokenReply { status, json, headers: response_headers })
 }
 
 priv fn oauth_form(url: str, fields: Vec<(str, str)>) -> std.Result<TokenReply, str> needs { Transport } {

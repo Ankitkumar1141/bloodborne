@@ -27,7 +27,7 @@ pub fn read_data_folder(dir: str) -> ModelData needs { std.sys.Fs } fails { std.
     for found in std.sys.Fs.list(dir)? {
         if found.name.starts_with(".") || !found.name.ends_with(".json") { continue }
         let provider = found.name[0..found.name.len() - 5].clone()
-        if !skipped_provider(provider) { names.push(provider) }
+        if provider != "github-copilot" { names.push(provider) }
     }
     names.sort()
     let out = ModelData {}

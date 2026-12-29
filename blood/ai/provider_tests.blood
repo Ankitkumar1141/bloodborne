@@ -191,6 +191,72 @@ test "a subscription token is refused before anything is sent" {
     }
 }
 
+test "google-interactions refuses a different host, API or provider before renewal or transport" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.sys.Random.Live, AbortSwitch, NoNetwork } {
+        let model = interactions_model()
+        assert is_ported(model.api) && valid_provider_target(model)
+        let config = settings_for(model, "GEMINI_API_KEY", "made-up-key")
+        config.api_key_provider = model.provider.clone()
+        config.api_key = "another-key"
+        assert asked(config, model, false).stop == .Error
+        config.auth_path = "/auth.json"
+        let stored = r#"{"google-ai-ultra":{"type":"oauth","access":"made-up-token","refresh":"made-up-refresh","expires":1}}"#
+        std.sys.Fs.write(config.auth_path, std.bytes.of_str(stored))?
+        for url in ["https://elsewhere.invalid", "https://generativelanguage.googleapis.com.evil.invalid/v1beta",
+            "http://generativelanguage.googleapis.com/v1beta", "${model.base_url}?key=bad"] {
+            let other = model.clone()
+            other.base_url = url.clone()
+            assert asked(config, other, false).error == INTERACTIONS_TARGET_ERROR
+        }
+        let wrong_api = model.clone()
+        wrong_api.api = "google-generative-ai"
+        wrong_api.base_url = "https://elsewhere.invalid"
+        assert asked(config, wrong_api, false).error == INTERACTIONS_TARGET_ERROR
+        let wrong_provider = model.clone()
+        wrong_provider.provider = "google"
+        assert asked(config, wrong_provider, false).error == INTERACTIONS_TARGET_ERROR
+        assert Sends.count() == 0
+    }
+}
+
+priv layer UltraThrottle(body: str): Transport, Sends {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn send(call: HttpCall, on: Received -> bool) fails { TransportError } {
+        if sent.fetch_add(1, .SeqCst) == 0 {
+            let _ = on(.Head { status: 429, headers: [Header { name: "Retry-After", value: "0" }] })
+            let _ = on(.Chunk { bytes: std.bytes.of_str(body) })
+            return
+        }
+        let _ = on(.Head { status: 200, headers: [] })
+        let done = named("interaction.completed", r#"{"interaction":{"id":"i1","status":"completed"}}"#)
+        if on(.Chunk { bytes: std.bytes.of_str(done) }) { fail .Network { detail: "Read past completion" } }
+    }
+    fn count() -> u64 { sent.load(.SeqCst) }
+}
+
+test "google-interactions retries a transient 429 but not a plan refusal" {
+    let model = interactions_model()
+    let config = settings_for(model, "", "")
+    config.max_retries = 1
+    let auth = Auth { headers: [Header { name: "Authorization", value: "Bearer made-up-token" }] }
+    let made = interactions_request(audit_request(model, "off"), auth, config.version)
+    assert made.is_ok()
+    let .Ok(call) = made else { return }
+    let ready = Prepared { call: call.clone(), model, tiers: [], secrets: [], effort: .None }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, wire.Abort.Never } {
+        provide { UltraThrottle("Too many requests.") } {
+            let answer = send_with_retries(config, ready, 0) { _ => () }
+            assert answer.stop == .Stop && answer.response_id == .Some("i1") && Sends.count() == 2
+        }
+        provide { UltraThrottle("Rate limit exceeded (usage per month)") } {
+            let error = send_with_retries(config, ready, 0) { _ => () }
+            assert error.stop == .Error && Sends.count() == 1
+            assert error.error is .Some(why) && why.contains("Monthly Google AI Ultra allowance reached")
+        }
+    }
+}
+
 test "a provider's key can be looked up without a request" {
     provide { std.sys.MemFs, std.sys.SystemProcess } {
         let config = ProviderConfig { catalog: Catalog {}, env: Map.new(), auth_path: "/auth.json" }

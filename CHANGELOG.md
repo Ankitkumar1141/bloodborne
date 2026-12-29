@@ -13,6 +13,8 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - After you quit, the shell shows the session's name and the command that resumes it.
 - In fullscreen mode, terminals that support it show in their tab or the taskbar that work is under way or waits for your answer.
 - Plain read commands in `bash` (`cat`, `head`, `wc`, `stat` and others) run as [blood-bank](https://github.com/arxhr007/blood-bank) tools when it is installed under `$XDG_DATA_HOME/blood-bank/bin` or `~/.local/share/blood-bank/bin`.
+- Fullscreen text selection with left-button drag, double-click word, and triple-click row copy through OSC 52 (toggleable via `fullscreenCopyOnSelect` in `/settings`).
+- Direct Google AI Ultra (`google-interactions`) OAuth 2.0 PKCE + ES256 DPoP sign-in, best-effort token revocation on `/logout`, and all five pilot models (`gemini-helium`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) when configured with a Google-approved Desktop client (`BLOODBORNE_ULTRA_CLIENT_ID` / `BLOODBORNE_ULTRA_CLIENT_SECRET`); also sends `x-goog-api-client: bloodborne/<version>` on `google` and `google-vertex`.
 
 ### Changed
 

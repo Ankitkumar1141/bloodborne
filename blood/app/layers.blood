@@ -92,7 +92,11 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
     let bank_dir = std.path.join(data_home, "blood-bank/bin")
     // Read from the user's own file only: a project must not be able to ask for the keys.
     let keys_allowed = std.json.Cursor.new(settings.global).bool_or("shellApiKeys", false) ?? false
-    let hidden: Vec<str> = if keys_allowed { [TOKEN_VARIABLE.clone()] } else { secret_variables() }
+    let hidden: Vec<str> = if keys_allowed {
+        [TOKEN_VARIABLE.clone(), ai.ULTRA_SECRET_VARIABLE.clone()]
+    } else {
+        secret_variables()
+    }
     tools.Setup {
         cwd: cwd.clone(),
         home: place.home.clone(),

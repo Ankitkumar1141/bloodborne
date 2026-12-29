@@ -2,13 +2,13 @@
 namespace ai
 
 /// Provider and model id pairs, in the order they are tried.
-pub const DEFAULT_MODELS: [(str, str); 41] = [
+pub const DEFAULT_MODELS: [(str, str); 42] = [
     ("amazon-bedrock", "us.anthropic.claude-opus-5-5"), ("ant-ling", "Ling-3.1-flash"),
     ("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.2-sol"), ("azure", "gpt-6.2-sol"),
     ("openai-codex", "gpt-6.2-sol"), ("radius", "deepseek-v4.1-flash"),
     ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"), ("deepseek", "deepseek-v4-pro"),
     ("google", "gemini-4-argon"), ("google-vertex", "gemini-4-argon"),
-    ("openrouter", "moonshotai/kimi-k2.7-code"),
+    ("google-ai-ultra", "gemini-4-hydrogen"), ("openrouter", "moonshotai/kimi-k2.7-code"),
     ("vercel-ai-gateway", "zai/glm-5.3"), ("xai", "grok-4.7"), ("groq", "openai/gpt-oss-120b"),
     ("cerebras", "gpt-oss-120b"), ("zai", "glm-5.3"), ("zai-coding-cn", "glm-5.3"),
     ("mistral", "mistral-medium-latest"), ("minimax", "MiniMax-M3"), ("minimax-cn", "MiniMax-M3"),

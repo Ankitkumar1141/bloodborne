@@ -1,0 +1,173 @@
+// A browser redirect, token endpoint and Interactions call. No Google account or network access.
+namespace ai
+
+priv fn ultra_test_jwt(nonce: str) -> str {
+    let claims = "{\"iss\":\"https://accounts.google.com\",\"aud\":\"test-client\",\"nonce\":\"$nonce\",\"exp\":4102444800}"
+    "header.${std.enc.base64_str(claims, .UrlNoPad)}.signature"
+}
+
+priv fn ultra_exchange_answer(body: str, claims: std.json.Value) -> str needs { User } {
+    let .Some(link) = User.links().get_cloned(0) else { return "{}" }
+    let .Ok(url) = try std.url.parse(link) else { return "{}" }
+    let query = url.query.clone() ?? ""
+    let nonce = oauth.query_value(query, "nonce") ?? ""
+    let verifier = oauth.query_value(body, "code_verifier") ?? ""
+    if nonce.is_empty() || verifier.is_empty() || oauth.query_value(body, "code") != .Some("good/code") { return "{}" }
+    if oauth.query_value(query, "code_challenge") != .Some(oauth.pkce_challenge(verifier)) { return "{}" }
+    if oauth.query_value(query, "redirect_uri") != oauth.query_value(body, "redirect_uri") { return "{}" }
+    if word(claims, "jti", "") != oauth.pkce_challenge("good/code") { return "{}" }
+    let jwt = ultra_test_jwt(nonce)
+    // The first access token expires in less than five minutes, so the model request must refresh it.
+    "{\"access_token\":\"first\",\"refresh_token\":\"refresh1\",\"expires_in\":240,\"id_token\":\"$jwt\",\"scope\":\"openid $ULTRA_QUOTA\"}"
+}
+
+priv layer UltraEndpoint: Transport, Sends needs { User } {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn count() -> u64 { sent.load(.SeqCst) }
+    fn send(call: HttpCall, on: Received -> bool) fails { TransportError } {
+        let n = sent.fetch_add(1, .SeqCst)
+        let invalid = TransportError.Network { detail: "unexpected request" }
+        if n == 5 {
+            if call.method != "POST" || call.url != ULTRA_REVOKE { fail invalid }
+            if header_value(call.headers, "content-type") != .Some("application/x-www-form-urlencoded") { fail invalid }
+            if header_value(call.headers, "dpop").is_some() || call.idle_ms != ULTRA_REVOKE_IDLE_MS { fail invalid }
+            if call.body != "token=refresh1" || call.body.contains("test-secret") { fail invalid }
+            let _ = on(.Head { status: 200, headers: [] })
+            let _ = on(.Chunk { bytes: std.bytes.of_str("{}") })
+            return
+        }
+        if n == 4 {
+            if call.url != "$ULTRA_BASE_URL/interactions:createPerUserQuota" || call.headers.len() != 4 { fail invalid }
+            if header_value(call.headers, "authorization") != .Some("Bearer renewed") { fail invalid }
+            if header_value(call.headers, "dpop").is_some() || call.body.contains("test-secret") { fail invalid }
+            let _ = on(.Head { status: 200, headers: [] })
+            let done = named("interaction.completed", r#"{"interaction":{"status":"completed"}}"#)
+            let _ = on(.Chunk { bytes: std.bytes.of_str(done) })
+            return
+        }
+        if call.url != ULTRA_TOKEN || !call.body.contains("client_secret=test-secret") || !call.body.contains("client_id=test-client") { fail invalid }
+        let parts = (header_value(call.headers, "dpop") ?? "").split(".")
+        if parts.len() != 3 { fail invalid }
+        let decoded: Option<std.json.Value> = try dpop_part(parts[1])
+        let .Some(claims) = decoded else { fail invalid }
+        if word(claims, "htu", "") != ULTRA_TOKEN { fail invalid }
+        if n > 0 && !call.body.contains("grant_type=refresh_token&refresh_token=refresh1") { fail invalid }
+        if n > 1 && word(claims, "nonce", "") != "challenge" { fail invalid }
+        let status: u16 = 200
+        let headers: Vec<Header> = []
+        let body = if n == 0 {
+            headers.push(Header { name: "DPoP-Nonce", value: "exchange-only" })
+            ultra_exchange_answer(call.body, claims)
+        } else if n == 1 {
+            if claims.get_view("nonce").is_some() { fail invalid }
+            status = 400
+            headers.push(Header { name: "DPoP-Nonce", value: "challenge" })
+            r#"{"error":"use_dpop_nonce"}"#
+        } else if n == 2 {
+            status = 400
+            headers.push(Header { name: "Date", value: "Wed, 21 Oct 2015 07:28:00 GMT" })
+            r#"{"error":"invalid_dpop_proof"}"#
+        } else {
+            if child(claims, "iat").as_i64() != .Some(1445412480) { fail invalid }
+            headers.push(Header { name: "DPoP-Nonce", value: "next" })
+            r#"{"access_token":"renewed","expires_in":3600}"#
+        }
+        let _ = on(.Head { status, headers })
+        let _ = on(.Chunk { bytes: std.bytes.of_str(body) })
+    }
+}
+
+test "Google AI Ultra browser sign-in, DPoP challenges, model request and logout" {
+    provide { std.sys.Host, std.tasks.PoolTasks, AbortSwitch, QuietUser, UltraEndpoint } {
+        let temp = std.test.TempDir.with_prefix("ultra")?
+        defer { let _ = try temp.close() }
+        let model = interactions_model()
+        let config = settings_for(model, ULTRA_ID_VARIABLE, "test-client")
+        config.auth_path = "${temp.path()}/auth.json"
+        let provider = model.provider.clone()
+        assert account_row(config, provider) == "browser|"
+        assert signed_in(config, provider, "") == ULTRA_SETUP && User.links().is_empty()
+        config.env.insert(ULTRA_SECRET_VARIABLE.clone(), "test-secret")
+        assert key_variables().contains(ULTRA_SECRET_VARIABLE)
+        assert pasting(config, provider, "good%2Fcode", "") == ""
+        let url = User.links()[0].clone()
+        assert url.starts_with("$ULTRA_AUTHORIZE?") && url.contains("code_challenge_method=S256")
+        assert url.contains("access_type=offline")
+        assert url.contains("generative-language.peruserquota") && !url.contains("test-secret")
+        assert url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A") && url.contains("%2Foauth2callback")
+        let first = stored_of(config, provider)
+        assert word(first, "clientId", "") == "test-client" && !first.encode().contains("test-secret")
+        assert mode_of(config.auth_path) == 384 && listed(config) == 1
+        let other = config.clone()
+        other.env.insert(ULTRA_ID_VARIABLE.clone(), "another-client")
+        assert listed(other) == 0 && asked(other, model, false).stop == .Error && Sends.count() == 1
+        assert asked(config, model, false).stop == .Stop && Sends.count() == 5
+        let kept = stored_of(config, provider)
+        assert word(kept, "access", "") == "renewed" && word(kept, "refresh", "") == "refresh1"
+        assert word(kept, "dpopNonce", "") == "next" && !expires_soon(kept, now_ms())
+        assert word(child(first, "dpopKey"), "d", "") == word(child(kept, "dpopKey"), "d", "")
+        assert signed_out(config, provider) == "" && listed(config) == 0 && Sends.count() == 6
+        assert signed_out(config, provider) == "No stored credential for google-ai-ultra" && Sends.count() == 6
+    }
+}
+
+priv layer RevokeEndpoint(status: u16, fail_net: bool): Transport, Sends {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn count() -> u64 { sent.load(.SeqCst) }
+    fn send(call: HttpCall, on: Received -> bool) fails { TransportError } {
+        let _ = sent.fetch_add(1, .SeqCst)
+        if call.url != ULTRA_REVOKE || call.idle_ms != ULTRA_REVOKE_IDLE_MS {
+            fail .Network { detail: "unexpected revoke call" }
+        }
+        if fail_net { fail .Network { detail: "offline secret-token" } }
+        let _ = on(.Head { status, headers: [] })
+        let _ = on(.Chunk { bytes: std.bytes.of_str(r#"{"error":"invalid_token"}"#) })
+    }
+}
+
+test "Google AI Ultra logout revokes only Bloodborne's client and stays best-effort" {
+    provide { std.sys.Host, std.tasks.PoolTasks, AbortSwitch, QuietUser } {
+        let temp = std.test.TempDir.with_prefix("ultra-revoke")?
+        defer { let _ = try temp.close() }
+        let model = interactions_model()
+        let provider = model.provider.clone()
+        let config = settings_for(model, ULTRA_ID_VARIABLE, "bb-client")
+        config.auth_path = "${temp.path()}/auth.json"
+        // Foreign (Pi) grant is deleted locally without calling Google's revoke endpoint.
+        let pi_entry = r#"{"google-ai-ultra":{"type":"oauth","clientId":"pi-client","access":"a1","refresh":"r1","expires":9999999999999}}"#
+        std.sys.Fs.write(config.auth_path, std.bytes.of_str(pi_entry))?
+        provide { RevokeEndpoint(200, false) } {
+            assert signed_out(config, provider) == "" && Sends.count() == 0
+        }
+        // Matching client with empty refresh falls back to access token even without client secret, and survives network failures.
+        let own_entry = r#"{"google-ai-ultra":{"type":"oauth","clientId":"bb-client","access":"a+b/c","refresh":"","expires":9999999999999}}"#
+        std.sys.Fs.write(config.auth_path, std.bytes.of_str(own_entry))?
+        provide { RevokeEndpoint(400, true) } {
+            assert signed_out(config, provider) == "" && Sends.count() == 1
+            assert stored_of(config, provider).is_null()
+        }
+        // Unset BLOODBORNE_ULTRA_CLIENT_ID never revokes.
+        let unset = settings_for(model, "", "")
+        unset.auth_path = config.auth_path.clone()
+        std.sys.Fs.write(config.auth_path, std.bytes.of_str(own_entry))?
+        provide { RevokeEndpoint(200, false) } {
+            assert signed_out(unset, provider) == "" && Sends.count() == 0
+        }
+    }
+}
+
+test "Google AI Ultra checks the ID token claims from the token endpoint" {
+    provide { std.sys.Clock.Live } {
+        let jwt = ultra_test_jwt("nonce")
+        assert ultra_identity(jwt, "test-client", "nonce")
+        assert !ultra_identity(jwt, "", "nonce") && !ultra_identity(jwt, "test-client", "")
+        assert !ultra_identity(jwt, "other", "nonce") && !ultra_identity(jwt, "test-client", "other")
+        assert !ultra_identity("invalid", "test-client", "nonce")
+        let claims = dpop_part(jwt.split(".")[1])?
+        let bad = [with_credential(claims, "iss", .Some(.Str("other"))), with_credential(claims, "exp", .Some(std.json.Value.from_i64(1)))]
+        for payload in bad {
+            let invalid = "header.${std.enc.base64_str(payload.encode(), .UrlNoPad)}.signature"
+            assert !ultra_identity(invalid, "test-client", "nonce")
+        }
+    }
+}

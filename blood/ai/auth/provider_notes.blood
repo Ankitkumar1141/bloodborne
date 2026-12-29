@@ -2,7 +2,7 @@
 namespace ai
 
 // Only what this program does or the provider documents. A provider with nothing unusual has no entry.
-const PROVIDER_NOTES: [(str, str); 32] = [
+const PROVIDER_NOTES: [(str, str); 33] = [
     ("openai-codex", "Your ChatGPT plan, through Codex. Usage counts against the plan's Codex limits."),
     ("openai", "Signing in uses a ChatGPT Go, Plus, Pro or Business plan. An API key is billed per use."),
     ("openrouter", "One account for many providers' models. Signing in creates a lasting API key: /logout forgets it here, and you delete it at OpenRouter."),
@@ -11,7 +11,8 @@ const PROVIDER_NOTES: [(str, str); 32] = [
     ("meta", "Signing in uses your Muse plan. Meta's sign-in cannot be renewed: when it ends, sign in again."),
     ("anthropic", "API key only: Claude plan sign-ins are refused. Without a key, Claude models run through the `claude` program. Opus 5.6 and Fable need 30-day data retention, so a zero-retention organization can be refused."),
     ("azure", "Also needs AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME. If a deployment is not named like its model, map it in AZURE_OPENAI_DEPLOYMENT_NAME_MAP."),
-    ("google", "A Gemini API key. Google AI plans do not work here; the `antigravity` tool can use them."),
+    ("google", "A Gemini API key. For a Google AI Ultra plan, sign in under google-ai-ultra instead."),
+    ("google-ai-ultra", "Requires a Google-approved Desktop app client for Bloodborne (BLOODBORNE_ULTRA_CLIENT_ID and BLOODBORNE_ULTRA_CLIENT_SECRET). Unpaid Services terms apply (Google may log and review prompts and responses; do not use for confidential code): https://ai.google.dev/gemini-api/terms#unpaid-services. /logout removes credentials locally and revokes Bloodborne's grant; manage connections at https://myaccount.google.com/connections."),
     ("google-vertex", "An API key, or GOOGLE_CLOUD_ACCESS_TOKEN with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION. gcloud's default login and service account files are not supported."),
     ("nvidia", "The catalog has no prices for these models, so their cost shows as zero."),
     ("deepseek", "Off-peak prices are not known here, so the cost shown can be too high."),

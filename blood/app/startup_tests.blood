@@ -142,7 +142,7 @@ test "bash gets provider keys only if the user's own settings say so" {
         assert usual.hidden_from_bash.contains("OPENAI_API_KEY") && usual.hidden_from_bash.contains("ANTHROPIC_AUTH_TOKEN")
         assert usual.shell_env.contains("OPENAI_API_KEY=k")
         let allowed = tool_setup(place, "/w", agent.settings_from(r#"{"shellApiKeys":true}"#, "{}"))
-        assert allowed.hidden_from_bash == ["BLOODBORNE_SERVER_TOKEN"]
+        assert allowed.hidden_from_bash == ["BLOODBORNE_SERVER_TOKEN", "BLOODBORNE_ULTRA_CLIENT_SECRET"]
         let by_project = tool_setup(place, "/w", agent.settings_from("{}", r#"{"shellApiKeys":true}"#))
         assert by_project.hidden_from_bash == usual.hidden_from_bash
     }

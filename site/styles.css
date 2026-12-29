@@ -612,6 +612,10 @@ a:focus-visible {
 .bb-fill-red { background: var(--red-bright); }
 .bb-fill-brass { background: var(--brass); }
 .bb-fill-muted { background: #5a564f; }
+.bb-w-version { width: 0.5%; }
+.bb-w-help { width: 0.4%; }
+.bb-w-models { width: 14.9%; }
+.bb-w-full { width: 100%; }
 
 .bb-bar-val {
 	text-align: right;

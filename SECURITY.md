@@ -21,7 +21,7 @@ Bloodborne treats your user account, and every file that account can write, as i
 
 Plan mode, Ask mode, project trust and the filter that keeps provider keys from shell commands are checks at run time. They prevent accidents and are not a sandbox.
 
-Use it in repositories you trust. Instructions in files such as `AGENTS.md`, or in comments, can steer the model, and nothing here can rule that out.
+Use it in repositories you trust. Instructions in files such as `AGENTS.md`, or in comments, can steer the model, and nothing here can rule that out. Prompts, tool outputs, and optional screenshots are sent directly to the active model's provider under that provider's terms (for `google-ai-ultra`, [Google's Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services) apply).
 
 ## In Scope
 
@@ -35,7 +35,7 @@ Use it in repositories you trust. Instructions in files such as `AGENTS.md`, or 
 
 - What a command does after you, or Build mode, let it run
 - Prompt injection that stays within what the current mode allows
-- Skills, MCP servers and hand-off programs that you installed
+- Skills, MCP servers and hand-off programs that you installed (including `agy` with `"toolPermission": "always-proceed"` or `acp.agents` with `"acp.autoApproveTools": true`, which can bypass Plan and Ask mode)
 - Attacks that already need write access to your files, such as `~/.pi/agent`
 - A server you exposed to a public network, or settings you weakened on purpose
 - Credentials that belong to someone else

@@ -1,0 +1,24 @@
+// Pi v1.9.1, packages/ai/catalog/providers/google-ai-ultra.ts. The plan covers all usage.
+namespace ai
+
+priv const ULTRA_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+
+priv fn add_ultra_models(mut catalog: Catalog) {
+    let flash = r#"{"off":null,"minimal":"minimal","low":"low","medium":"medium","high":"high","xhigh":null,"max":null}"#
+    let helium = r#"{"off":null,"minimal":"minimal","low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":null}"#
+    let carbon = r#"{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":null,"max":null}"#
+    let xhigh = r#"{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":null}"#
+    catalog.entries.push(ultra_entry("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", flash))
+    catalog.entries.push(ultra_entry("gemini-helium", "Gemini Helium", helium))
+    catalog.entries.push(ultra_entry("gemini-4-carbon", "Gemini 4 Carbon", carbon))
+    catalog.entries.push(ultra_entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", xhigh))
+    catalog.entries.push(ultra_entry("gemini-4-neon", "Gemini 4 Neon", xhigh))
+}
+
+priv fn ultra_entry(id: str, name: str, levels: str) -> Entry {
+    Entry { model: wire.Model {
+        id: id.clone(), name: name.clone(), provider: "google-ai-ultra", api: "google-interactions",
+        base_url: ULTRA_BASE_URL, reasoning: true, images: true, thinking_map: levels.clone(),
+        context_window: 1_048_576, max_tokens: 65_536,
+    } }
+}

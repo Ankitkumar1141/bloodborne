@@ -27,10 +27,6 @@ pub struct Catalog {
     pub error: str = "",
 }
 
-// Never loaded, from the model data or from models.json. The first is not ours to offer; the
-// second answers only to requests that claim to come from an editor.
-const SKIPPED_PROVIDERS: [str; 2] = ["google-ai-ultra", "github-copilot"]
-
 /// Where the models come from.
 pub struct CatalogFiles {
     /// A folder of model data to use instead of the data in the program.
@@ -49,13 +45,13 @@ pub fn load_catalog(files: CatalogFiles) -> Catalog needs { std.sys.Fs } fails {
     let config = read_models_json(files.models_json)
     let error = config.error.clone()
     if error.is_empty() {
-        let merged = catalog_with(data, config.providers)
+        let merged = catalog_with(data, config.providers, files.data_dir.is_none())
         match move merged {
             .Ok(catalog) => return catalog,
             .Err(problem) => error = problem,
         }
     }
-    let out = catalog_with(data, .Null).ok() ?? Catalog {}
+    let out = catalog_with(data, .Null, files.data_dir.is_none()).ok() ?? Catalog {}
     out.error = error
     out
 }
@@ -103,7 +99,7 @@ priv fn read_models_store(path: str, generated_ms: Option<i64>) -> Map<str, str>
     let .Ok(root) = parsed else { return out }
     if !root.is_object() { return out }
     for (provider, entry) in members(root) {
-        if skipped_provider(provider) || !entry.is_object() { continue }
+        if provider == "github-copilot" || provider == "google-ai-ultra" || !entry.is_object() { continue }
         if generated_ms is .Some(gen) && store_checked_at(entry) <= gen { continue }
         if store_provider_json(provider, child(entry, "models")) is .Some(json) {
             out.insert(provider.clone(), json)
@@ -154,7 +150,7 @@ priv fn store_provider_json(provider: str, list: std.json.Value) -> Option<str> 
 
 // Takes canonical data. The models of `data` in their order, changed by `providers`, then the ones that `providers`
 // adds. Only the models of a provider that is named there are read into values, since nothing else can change.
-priv fn catalog_with(data: ModelData, providers: std.json.Value) -> std.Result<Catalog, str> {
+priv fn catalog_with(data: ModelData, providers: std.json.Value, built_in: bool) -> std.Result<Catalog, str> {
     let out = Catalog {}
     for (name, config) in members(providers) { out.setups.insert(name.clone(), setup_of(config)) }
     // `.None` keeps the place of a model that can change.
@@ -174,6 +170,8 @@ priv fn catalog_with(data: ModelData, providers: std.json.Value) -> std.Result<C
             next += 1
         }
     }
+    // Older packed catalogs lack Ultra. A replacement data folder still chooses its own models.
+    if built_in && !data.files.any({ f => f.provider == "google-ai-ultra" }) { add_ultra_models(mut out) }
     while next < changed.len() {
         out.keep(configured_entry(changed[next], providers))
         next += 1
@@ -182,7 +180,12 @@ priv fn catalog_with(data: ModelData, providers: std.json.Value) -> std.Result<C
 }
 
 priv fn Catalog.keep(mut c: Catalog, move entry: Entry) {
-    if !skipped_provider(entry.model.provider) { c.entries.push(entry) }
+    if entry.model.provider == "github-copilot" || !valid_provider_target(entry.model) { return }
+    if entry.model.provider == "google-ai-ultra" {
+        // A replacement data folder cannot set Host or other request headers for the plan.
+        entry.headers.clear()
+    }
+    c.entries.push(entry)
 }
 
 priv fn configured_entry(raw: std.json.Value, providers: std.json.Value) -> Entry {
@@ -193,13 +196,6 @@ priv fn configured_entry(raw: std.json.Value, providers: std.json.Value) -> Entr
 
 priv fn data_from(dir: str) -> ModelData needs { std.sys.Fs } fails { BadData } {
     try { read_data_folder(dir)? } catch { std.sys.IoError { path, kind, .. } => fail BadData { reason: "$path: ${kind.message()}" } }
-}
-
-priv fn skipped_provider(name: str) -> bool {
-    for skipped in SKIPPED_PROVIDERS {
-        if name == skipped { return true }
-    }
-    false
 }
 
 // Reads the models of a file that `marked_json` wrote. Going from mark to mark reads each model once; going down from the

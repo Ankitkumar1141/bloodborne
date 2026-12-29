@@ -1,0 +1,86 @@
+// Offline DPoP proofs, using a repeatable test key and no token endpoint.
+namespace ai
+
+priv fn dpop_part(encoded: str) -> std.json.Value fails { std.Malformed, std.json.Bad } {
+    let bytes = std.enc.base64_decode_vec(encoded, .UrlNoPad)?
+    std.json.Value.parse(std.text.from_utf8(bytes)?)?
+}
+
+// The independent TLS verifier accepts DER, not JOSE's fixed-width pair.
+priv fn dpop_test_der(raw: [u8]) -> Vec<u8> {
+    let der: Vec<u8> = [0x30, 0]
+    for start in [0u64, 32u64] {
+        let first = start
+        let end = start + 32
+        while first < end - 1 && raw[first] == 0 { first += 1 }
+        let sign = raw[first] >= 0x80
+        der.push(0x02)
+        der.push((end - first).to_u8() + if sign { 1 } else { 0 })
+        if sign { der.push(0) }
+        der.push_bytes(raw[first..end])
+    }
+    der[1] = (der.len() - 2).to_u8()
+    der
+}
+
+test "DPoP stores a private P-256 JWK and signs only with its public fields in the header" {
+    provide { std.sys.Random.Fixed } {
+        let key = new_dpop_key().value()?
+        assert key.len() == 5
+        assert word(key, "kty", "") == "EC" && word(key, "crv", "") == "P-256"
+        for name in ["x", "y", "d"] {
+            let bytes = std.enc.base64_decode_vec(word(key, name, ""), .UrlNoPad)?
+            assert bytes.len() == 32
+        }
+        let stored = std.json.Value.parse(key.encode())?
+        let extra = with_credential(stored, "ext", .Some(.Bool(true)))
+        let url = "https://example.test/token"
+        let proof = dpop_proof(extra, url, "code-hash", "", 1_750_000_000).value()?
+        let parts = proof.split(".")
+        assert parts.len() == 3 && !proof.contains("=")
+        let header = dpop_part(parts[0])?
+        assert word(header, "typ", "") == "dpop+jwt" && word(header, "alg", "") == "ES256"
+        let jwk = child(header, "jwk")
+        assert header.len() == 3 && jwk.len() == 4 && jwk.get_view("d").is_none()
+        for name in ["kty", "crv", "x", "y"] { assert word(jwk, name, "") == word(key, name, "") }
+        let claims = dpop_part(parts[1])?
+        assert claims.len() == 4 && claims.get_view("nonce").is_none()
+        assert word(claims, "htm", "") == "POST" && word(claims, "htu", "") == url
+        assert word(claims, "jti", "") == "code-hash" && child(claims, "iat").as_i64() == .Some(1_750_000_000)
+
+        let point: Vec<u8> = [0x04]
+        for name in ["x", "y"] { point.push_bytes(std.enc.base64_decode_vec(word(jwk, name, ""), .UrlNoPad)?) }
+        let raw = std.enc.base64_decode_vec(parts[2], .UrlNoPad)?
+        assert raw.len() == 64
+        let input = "${parts[0]}.${parts[1]}"
+        tls.ecdsa_verify(.P256, point, std.crypto.sha256(input), dpop_test_der(raw))?
+    }
+}
+
+test "DPoP includes a nonempty nonce verbatim" {
+    provide { std.sys.Random.Fixed } {
+        let key = new_dpop_key().value()?
+        let nonce = "server-\"nonce\\value"
+        let proof = dpop_proof(key, "https://example.test/token", "refresh-id", nonce, 42).value()?
+        let claims = dpop_part(proof.split(".")[1])?
+        assert word(claims, "nonce", "") == nonce && word(claims, "jti", "") == "refresh-id"
+        assert child(claims, "iat").as_i64() == .Some(42)
+    }
+}
+
+test "DPoP rejects missing, malformed and mismatched stored keys" {
+    provide { std.sys.Random.Fixed } {
+        let key = new_dpop_key().value()?
+        let zero = std.enc.base64_str([0u8; 32], .UrlNoPad)
+        for bad in [
+            with_credential(key, "d", .None),
+            with_credential(key, "d", .Some(.Str("bad-private-key"))),
+            with_credential(key, "d", .Some(.Str(zero.clone()))),
+            with_credential(key, "x", .Some(.Str(zero.clone()))),
+            with_credential(key, "crv", .Some(.Str("P-384"))),
+        ] {
+            let result = dpop_proof(bad, "https://example.test/token", "id", "", 42)
+            assert result.error()? == "Invalid DPoP key"
+        }
+    }
+}

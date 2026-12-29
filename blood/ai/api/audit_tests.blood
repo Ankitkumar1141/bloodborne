@@ -4,9 +4,9 @@
 // and what `audit_without_unported` describes.
 namespace ai
 
-const AUDIT_OWN_HEADERS: [str; 5] = [
+const AUDIT_OWN_HEADERS: [str; 6] = [
     "user-agent", "x-opencode-client", "x-openrouter-title", "x-openrouter-categories",
-    "x-billing-invoke-origin",
+    "x-billing-invoke-origin", "x-goog-api-client",
 ]
 
 const AUDIT_KEY_VARIABLES: [str; 30] = [

@@ -15,13 +15,13 @@ test "packed model data comes back whole and damage is refused" {
     assert (try pack_catalog(ModelData { files: data.files.clone() })).is_err()
 }
 
-test "the program carries a dated catalog without the providers it must not offer" {
+test "the program carries a dated catalog without GitHub Copilot" {
     let data = unpack_catalog(PACKED_CATALOG)?
     assert data.generated_ms is .Some(_)
     let names: Vec<str> = []
     for f in data.files { names.push(f.provider.clone()) }
     for wanted in ["anthropic", "openai", "google", "openrouter"] { assert names.contains(wanted) }
-    assert !names.contains("google-ai-ultra") && !names.contains("github-copilot")
+    assert !names.contains("github-copilot")
 }
 
 test "the built-in Claude Opus 5.6 and Sonnet 5.6 are asked for what they accept" {
@@ -70,7 +70,7 @@ test "a model read from text is the one read from values, for all built-in model
     let data = unpack_catalog(PACKED_CATALOG)?
     data.files.push(ModelFile { provider: "odd", json: r#" { "api" : [1], "other": {"chat:a": {"id": 5, "provider": "odd", "input": ["text", 3, "image"], "cost": 7, "maxTokens": "x", "contextWindow": 12.9, "compat": { "b" : [ 1, 2.50 ], "a": {} }, "reasoning": null}, "image:b": {"id": "b"}, "chat:c": 3, "chat:d": {"name": "caf\u00e9 \"q\"", "thinkingLevelMap": [], "headers": {"x": "1", "y": 2}, "cost": {"input": 1.5, "output": "x", "tiers": [{"inputTokensAbove": 5, "input": 2}]}}}} "# })
     data.files.push(ModelFile { provider: "cut", json: r#"{"api": {"chat:a": {"id": "a"}}, "#  })
-    let quick = catalog_with(canonical(data), .Null).ok() ?? Catalog {}
+    let quick = catalog_with(canonical(data), .Null, false).ok() ?? Catalog {}
     let slow: Vec<Entry> = []
     for f in data.files {
         for (_, group) in members(settings(f.json)) {

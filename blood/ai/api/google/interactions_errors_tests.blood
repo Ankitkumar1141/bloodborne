@@ -1,0 +1,44 @@
+namespace ai
+
+test "google-interactions reports sign-in, scope, service, plan and request errors" {
+    let model = interactions_model()
+    let denied = r#"[{"error":{"message":"Denied."}}]"#
+    assert http_error(model, 401, denied) == "401 Denied. Run /login to sign in again."
+    assert http_error(model, 403, denied).contains("eligible Google AI Ultra plan")
+    let scope = r#"[{"error":{"message":"Denied.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}]"#
+    assert http_error(model, 403, scope) == "403 Denied. Run /login to sign in again."
+    assert http_error(model, 403, scope.replace("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "SERVICE_DISABLED")).contains("unavailable in Bloodborne")
+    let sse = named("error", r#"{"event_type":"error","error":{"message":"Missing thought signature."}}"#)
+    assert http_error(model, 400, sse) == "400 Missing thought signature."
+    assert http_error(model, 400, "Not supported for per-user quota").contains("gemini-4-hydrogen is not available")
+    let excl400 = interactions_error("gemini-4-hydrogen", 400, [], "Not supported for per-user quota")
+    assert excl400.final && excl400.message.contains("gemini-4-hydrogen is not available")
+    let loc = interactions_error("gemini-4-hydrogen", 400, [], "User location is not supported for the API use.")
+    assert loc.final && loc.message.contains("available-regions")
+    assert http_error(model, 403, "Enable serviceusage for project").contains("unavailable in Bloodborne")
+}
+
+test "google-interactions distinguishes per-minute throttling from allowance and excluded models" {
+    let short: Vec<Header> = [Header { name: "retry-after", value: "30" }]
+    let long: Vec<Header> = [Header { name: "Retry-After", value: "1050000" }]
+    let http_date: Vec<Header> = [Header { name: "Retry-After", value: "Wed, 21 Oct 2015 08:28:00 GMT" }]
+    let plain = r#"{"error":{"message":"Too many requests."}}"#
+    let retry = interactions_error("m", 429, short, plain)
+    assert retry.message == "429 Too many requests." && !retry.final
+    let allowance = interactions_error("m", 429, long, plain)
+    assert allowance.final && allowance.message.contains("Monthly Google AI Ultra allowance reached (resets in 12d 3h)")
+    let by_date = interactions_error("m", 429, http_date, plain, 1_445_412_480_000)
+    assert by_date.final && by_date.message.contains("Monthly Google AI Ultra allowance reached (resets in 1h 0m)")
+    let explained = "You've reached your monthly Google AI Ultra allowance in third-party apps."
+    let guide = "Learn more: https://ai.dev/connect"
+    assert interactions_error("m", 429, long, explained).message == "429 $explained Resets in 12d 3h. $guide"
+    assert interactions_error("m", 429, short, explained).message == "429 $explained $guide"
+    let quota = r#"{"error":{"message":"Resource exhausted.","details":[{"@type":"google.rpc.QuotaFailure","violations":[{"quotaId":"PerMinute","quotaValue":"0"},{"quotaId":"TokensPer30DaysPerUser","quotaValue":"10000"}]}]}}"#
+    assert interactions_error("m", 429, [], quota).message.contains("Monthly Google AI Ultra allowance reached")
+    let period_upgrade = "Rate limit exceeded (1000 per day). Please upgrade your tier."
+    assert interactions_error("m", 429, [], period_upgrade).message.contains("Monthly Google AI Ultra allowance reached")
+    for body in [quota.replace("10000", "0"), "Rate limit exceeded for model m (limit: 0 tokens per day)", "Rate limit exceeded (limit: 0) per day)", "Please upgrade your tier."] {
+        let error = interactions_error("m", 429, [], body)
+        assert error.final && error.message.contains("m is not available on the Google AI Ultra plan")
+    }
+}

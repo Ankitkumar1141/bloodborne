@@ -1,0 +1,104 @@
+// Interactions streams independently numbered steps. Only client-visible steps get a block.
+namespace ai
+
+priv fn interactions_event(mut d: Decoder, ev: SseEvent, mut out: Vec<wire.Delta>) {
+    if d.ended || ev.data == "[DONE]" { return }
+    if ev.data.is_empty() {
+        if ev.name == "error" { d.reply.fail_with("Google stream error") }
+        return
+    }
+    let parsed = try std.json.Value.parse(ev.data)
+    let .Ok(event) = parsed else {
+        if ev.name == "error" {
+            d.reply.fail_with(clipped(ev.data.trim()))
+        } else {
+            d.reply.fail_with("Could not parse a Google Interactions stream event")
+        }
+        return
+    }
+    let kind = word(event, "event_type", ev.name)
+    if kind.is_empty() { kind = ev.name.clone() }
+    if kind == "error" {
+        let msg = word(child(event, "error"), "message", "").trim()
+        d.reply.fail_with(if msg.is_empty() { "Google stream error" } else { msg })
+        return
+    }
+    if kind == "interaction.completed" {
+        complete_interaction(mut d, child(event, "interaction"))
+        return
+    }
+    let .Some(index) = child(event, "index").as_u64() else { return }
+    let key = "$index"
+    if kind == "step.start" {
+        start_interaction_step(mut d, key, child(event, "step"), mut out)
+    } else if kind == "step.stop" {
+        if d.slots.remove(key) is .Some(at) { out.push(.BlockEnd { index: at }) }
+    } else if kind == "step.delta" {
+        let .Some(at) = d.slots.lookup(key) else { return }
+        interaction_delta(mut d.reply, at, child(event, "delta"), mut out)
+    }
+}
+
+priv fn start_interaction_step(mut d: Decoder, key: str, step: std.json.Value, mut out: Vec<wire.Delta>) {
+    let kind = word(step, "type", "")
+    let at = if kind == "thought" {
+        d.reply.open(Draft { kind: .Thinking, signature: word(step, "signature", "") })
+    } else if kind == "model_output" {
+        d.reply.open(Draft { kind: .Text })
+    } else if kind == "function_call" {
+        let block = d.reply.open_call(word(step, "id", ""), word(step, "name", ""), mut out)
+        let args = child(step, "arguments")
+        if args.is_object() { d.reply.drafts[block].initial_args = args.encode() }
+        block
+    } else {
+        return
+    }
+    d.slots.insert(key.clone(), at)
+}
+
+priv fn interaction_delta(mut reply: Reply, at: u64, delta: std.json.Value, mut out: Vec<wire.Delta>) {
+    let kind = word(delta, "type", "")
+    match reply.drafts[at].kind {
+        .Text => {
+            if kind == "text" { reply.add_text(at, word(delta, "text", ""), mut out) }
+        }
+        .Thinking => {
+            if kind == "thought_signature" {
+                reply.drafts[at].signature.push(word(delta, "signature", ""))
+            } else if kind == "thought_summary" {
+                let part = child(delta, "content")
+                if word(part, "type", "") == "text" { reply.add_thinking(at, word(part, "text", ""), mut out) }
+            }
+        }
+        .Call => {
+            if kind == "arguments_delta" { reply.add_args(at, word(delta, "arguments", ""), mut out) }
+        }
+    }
+}
+
+priv fn complete_interaction(mut d: Decoder, interaction: std.json.Value) {
+    let status = word(interaction, "status", "")
+    if status.is_empty() { return }
+    d.ended = true
+    let id = word(interaction, "id", "")
+    if !id.is_empty() { d.reply.response_id = .Some(id) }
+    d.reply.raw_stop = .Some(status.clone())
+    let usage = child(interaction, "usage")
+    if usage.is_object() {
+        let input = child(usage, "total_input_tokens").as_u64() ?? 0
+        let cached = child(usage, "total_cached_tokens").as_u64() ?? 0
+        let output = child(usage, "total_output_tokens").as_u64() ?? 0
+        let thought = child(usage, "total_thought_tokens").as_u64()
+        d.reply.counts = Counts {
+            input: if input > cached { input - cached } else { 0 },
+            cache_read: cached,
+            output: output + (thought ?? 0),
+            reasoning: thought,
+            total: child(usage, "total_tokens").as_u64() ?? 0,
+        }
+    }
+    if status == "completed" { d.reply.stop = .Some(.Stop) }
+    else if status == "requires_action" { d.reply.stop = .Some(.ToolUse) }
+    else if status == "incomplete" { d.reply.stop = .Some(.Length) }
+    else { d.reply.fail_with("Interaction ended with status $status") }
+}
