@@ -426,6 +426,12 @@ test "the installed blood-bank tools answer routed shell commands" {
         assert bank_says(setup, "bstat", "stat -L -c %s a.txt") == "14\n"
         assert bank_says(setup, "bls", "ls -l a.txt").ends_with(" a.txt\n")
         assert bank_says(setup, "bsed", "sed -n 1,2p a.txt") == "one\ntwo\n"
+        assert bank_says(setup, "brev", "rev a.txt") == "eno\nowt\neerht\n"
+        assert bank_says(setup, "bpaste", "paste -s -d , a.txt") == "one,two,three\n"
+        assert bank_says(setup, "bstrings", "strings a.txt") == "three\n"
+        assert !bank_says(setup, "bnproc", "nproc").is_empty()
+        assert !bank_says(setup, "bwhoami", "whoami").is_empty()
+        assert !bank_says(setup, "bid", "id -un").is_empty()
     }
 }
 

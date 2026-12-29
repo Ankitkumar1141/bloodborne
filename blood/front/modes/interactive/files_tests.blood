@@ -1,0 +1,26 @@
+// File listing for `@` completion: native `bfd` path and directory-walker fallback.
+namespace front
+
+test "list_files lists relative files and directories while skipping .git on both bfd and walker paths" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("front-files")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        std.sys.Fs.make_dir_all("$dir/src")?
+        std.sys.Fs.make_dir_all("$dir/.git")?
+        std.sys.write_text("$dir/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.write_text("$dir/.hidden", "h\n")?
+        std.sys.write_text("$dir/src/app.blood", "pub fn f() {}\n")?
+
+        // Walker fallback when no bfd binary is present in BLOODBORNE_BIN_DIR or HOME.
+        let no_bfd = std.sys.EnvMap.from([("HOME", dir.clone()), ("BLOODBORNE_BIN_DIR", "$dir/nobin")])?
+        let walked = provide { std.sys.Env.Fixed(no_bfd) } { list_files(dir) }
+        assert walked.contains("src/") && walked.contains("src/app.blood") && walked.contains(".hidden")
+        assert !walked.contains(".git/") && !walked.contains(".git/HEAD")
+
+        // Native bfd path when installed on the host.
+        let native = list_files(dir)
+        assert native.contains("src/") && native.contains("src/app.blood") && native.contains(".hidden")
+        assert !native.contains(".git/") && !native.contains(".git/HEAD")
+    }
+}

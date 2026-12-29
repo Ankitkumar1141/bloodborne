@@ -48,3 +48,31 @@ test "listing reads sessions, skips other files and changes nothing" {
         assert latest_session(dir, .None) is .Some(_)
     }
 }
+
+test "fast session_info matches full read across tool results, renames, images, and malformed lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let dir = session_dir("/a", "/work")
+        std.sys.Fs.make_dir_all(dir)?
+        let lines = [
+            F_HEAD,
+            F_USER,
+            r#"{"type":"message","id":"a2","parentId":"a1","timestamp":"2024-12-03T14:00:02.000Z","message":{"role":"assistant","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"Checking."},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"x"}}],"api":"x","provider":"p","model":"m","stopReason":"toolUse","timestamp":1733234402000}}"#,
+            r#"{"type":"message","id":"t1","parentId":"a2","timestamp":"2024-12-03T14:00:03.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":[{"type":"text","text":"HUGE_TOOL_BODY"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false,"timestamp":1733234403000}}"#,
+            "not json at all",
+            r#"{"type":"session_info","id":"n1","parentId":"t1","timestamp":"2024-12-03T14:00:04.000Z","name":"My Session"}"#,
+            r#"{"type":"message","id":"u2","parentId":"n1","timestamp":"2024-12-03T14:00:05.000Z","message":{"role":"user","content":[{"type":"text","text":"Follow up"},{"type":"image","data":"BBBB","mimeType":"image/png"}],"timestamp":1733234405000}}"#,
+        ]
+        let path = "$dir/rich.jsonl"
+        std.sys.write_text(path, "${std.text.join(lines.to_vec(), "\n")}\n")?
+        let fast = session_info(path)
+        let full = session_info_legacy(path)
+        assert fast is .Some(a) && full is .Some(b)
+        if fast is .Some(a) && full is .Some(b) {
+            assert a.id == b.id && a.cwd == b.cwd && a.name == b.name && a.name == .Some("My Session")
+            assert a.messages == b.messages && a.messages == 4
+            assert a.modified_ms == b.modified_ms && a.modified_ms == 1733234405000
+            assert a.first_prompt == b.first_prompt && a.first_prompt == "Hello"
+            assert a.text == b.text && !a.text.contains("HUGE_TOOL_BODY") && !a.text.contains("hidden")
+        }
+    }
+}

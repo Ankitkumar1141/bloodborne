@@ -21,6 +21,19 @@ test "plain searches become bgrep" {
     assert route_of("grep -rn -e one -e two .") == "bgrep: --no-ignore --hidden -n -e one -e two ."
     assert route_of("grep --include='*.ts' foo src") == "bgrep: --no-ignore --hidden -g *.ts foo src"
     assert route_of("rg --hidden -m 3 foo src") == "bgrep: --hidden -m 3 foo src"
+    assert route_of("rg -S -l -t rust --glob='!target/**' foo src") == "bgrep: -S -l -t rust -g !target/** foo src"
+    assert route_of("rg --files --type=md docs") == "bgrep: --files --type=md docs"
+    assert route_of("rg -o -I --no-heading pattern a.txt") == "bgrep: -o -I --no-heading pattern a.txt"
+    assert route_of("grep -q needle a.txt") == "bgrep: --no-ignore --hidden -q needle a.txt"
+}
+
+test "direct Blood CLI commands bypass the shell" {
+    assert route_of("bgrep -n -F needle src") == "bgrep: -n -F needle src"
+    assert route_of("bfd --tracked -e blood .") == "bfd: --tracked -e blood ."
+    assert route_of("bdu --top 10 --by-ext .") == "bdu: --top 10 --by-ext ."
+    assert route_of("bjq -r .name package.json") == "bjq: -r .name package.json"
+    assert route_of("bawk '{print $$1}' a.txt") == "bawk: {print $$1} a.txt"
+    assert route_of("bgrep foo | head") == "shell"
 }
 
 test "searches the shell must do stay with the shell" {
@@ -46,6 +59,7 @@ test "searches the shell must do stay with the shell" {
 test "fd and simple find become bfd" {
     assert route_of("fd -e props -t f src") == "bfd: -e props -t f src"
     assert route_of("fd -H -d 2 main src") == "bfd: -H -d 2 main src"
+    assert route_of("fd --extension=blood --max-depth=2 . src") == "bfd: --extension=blood --max-depth=2 . src"
     assert route_of("fd src/main.blood") == "bfd: src/main.blood"
     assert route_of("find . -type f -name '*.props'") == "bfd: -I -H -t file -g *.props ."
     assert route_of("find src -maxdepth 2 -iname '*.Blood'") == "bfd: -I -H -d 2 -i -g *.Blood src"
@@ -92,6 +106,17 @@ test "plain reads become blood-bank tools" {
     assert route_of("sha512sum a.txt") == "bsha512sum: a.txt"
     assert route_of("cksum a.txt") == "bcksum: a.txt"
     assert route_of("base64 -w 0 a.txt") == "bbase64: -w 0 a.txt"
+    assert route_of("base32 -w 0 a.txt") == "bbase32: -w 0 a.txt"
+    assert route_of("sum a.txt") == "bsum: a.txt"
+    assert route_of("strings a.bin") == "bstrings: a.bin"
+    assert route_of("rev a.txt") == "brev: a.txt"
+    assert route_of("paste -s -d, a.txt b.txt") == "bpaste: -s -d , a.txt b.txt"
+    assert route_of("nproc") == "bnproc: "
+    assert route_of("whoami") == "bwhoami: "
+    assert route_of("id -un") == "bid: -u -n"
+    assert route_of("id -g") == "bid: -g"
+    assert route_of("id") == "shell"
+    assert route_of("id -ug") == "shell"
     assert route_of("basename -a -s .txt a.txt b.txt") == "bbasename: -a -s .txt a.txt b.txt"
     assert route_of("dirname a/b") == "bdirname: a/b"
     assert route_of("realpath a.txt") == "brealpath: a.txt"
@@ -184,6 +209,9 @@ test "a backslash before a newline and tail's old +N stay with the shell" {
 
 test "du, jq and awk are routed only as far as their flags carry over" {
     assert route_of("du -sh src") == "bdu: -s -h src"
+    assert route_of("du -skc src") == "bdu: -s -k -c src"
+    assert route_of("du -sb a.txt") == "bdu: -s -b a.txt"
+    assert route_of("du -shb src") == "shell"
     assert route_of("du -s .") == "bdu: -s ."
     assert route_of("du src") == "shell"
     assert route_of("du -a src") == "shell"

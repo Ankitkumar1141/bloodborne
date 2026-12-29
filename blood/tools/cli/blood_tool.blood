@@ -18,11 +18,11 @@ pub fn blood_description(callable: Vec<str>) -> str {
     for name in callable {
         match name {
             "bgrep" => {
-                lines.push(r#"bgrep: search(regex,path). Count matching lines with allow ["bgrep"] and source:"#)
+                lines.push(r#"bgrep: search(regex,path), search_literal(text,path), files_matching(regex,path). Count matching lines with allow ["bgrep"] and source:"#)
                 lines.push(r#"fn main() needs { Tools, Output } { println(count_literal("text", "path")) }"#)
                 lines.push("matches(text,pattern)")
             }
-            "bfd" => lines.push("bfd: files(pattern,path)"),
+            "bfd" => lines.push("bfd: files(pattern,path), tracked_files(pattern,path), files_ext(ext,path)"),
             "bdu" => lines.push("bdu: disk_summary(path) or disk(path) with rankings"),
             "bawk" => {
                 lines.push("bawk: fields_file(path,program)")

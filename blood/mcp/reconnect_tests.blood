@@ -49,7 +49,7 @@ priv fn asked(name: str, args: str) -> str needs { wire.Toolbox } {
 test "a stdio server that died is started again by the next call, never by the one that failed" {
     let http = std.sync.Shared.new_mutex(BoxHttp {})
     defer std.sync.Shared.release_mutex(move http)
-    provide { std.sys.Host, BoxTransport(http), BoxNoAbort, BaseTools } {
+    provide { std.sys.Host, BoxTransport(http), BoxNoAbort, std.tasks.PoolTasks, BaseTools } {
         let temp = std.test.TempDir.with_prefix("mcp-reconnect")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
@@ -145,7 +145,7 @@ test "an HTTP server is initialized again only after it forgot the session" {
     ]
     let http = std.sync.Shared.new_mutex(BoxHttp { replies })
     defer std.sync.Shared.release_mutex(move http)
-    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, BaseTools } {
+    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.tasks.Tasks.Deterministic, BaseTools } {
         let server = ServerConfig {
             name: "math",
             exposures: Exposures { server: .Direct },

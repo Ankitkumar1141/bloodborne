@@ -36,6 +36,25 @@ pub fn fuzzy_normalize(text: str) -> str {
     out
 }
 
+/// Whether `text` is already invariant under `fuzzy_normalize`: pure ASCII with no trailing line
+/// whitespace. When true, NFKC folding, typography folding, and line trimming are all no-ops.
+priv fn is_fuzzy_normal(text: str) -> bool {
+    let n = text.len
+    for i in 0u64..n {
+        let b = text.byte(i)
+        if b >= 0x80u8 { return false }
+        if b == '\n' && i > 0 {
+            let prev = text.byte(i - 1)
+            if prev == ' ' || prev == '\t' || prev == 11u8 || prev == 12u8 || prev == '\r' { return false }
+        }
+    }
+    if n > 0 {
+        let last = text.byte(n - 1)
+        if last == ' ' || last == '\t' || last == 11u8 || last == 12u8 || last == '\r' { return false }
+    }
+    true
+}
+
 /// Where each edit applies, in order of position. Every oldText must match exactly one region.
 pub fn match_edits(content: str, edits: Vec<EditPair>, path: str) -> Vec<Replacement> fails { Refusal } {
     let total = edits.len()
@@ -45,11 +64,12 @@ pub fn match_edits(content: str, edits: Vec<EditPair>, path: str) -> Vec<Replace
             fail Refusal { message: "$which must not be empty in $path." }
         }
     }
-    let fuzzy = fuzzy_normalize(content)
+    let normal_content = is_fuzzy_normal(content)
+    let fuzzy = if normal_content { "" } else { fuzzy_normalize(content) }
     let found: Vec<Replacement> = []
     for i in 0u64..total {
         let old = normalize_to_lf(edits[i].old)
-        let (at, len) = locate(content, fuzzy, old, path, i, total)?
+        let (at, len) = locate(content, normal_content, fuzzy, old, path, i, total)?
         found.push(Replacement { edit: i, at, len, text: normalize_to_lf(edits[i].new) })
     }
     sort_by_position(mut found)
@@ -105,20 +125,28 @@ pub fn apply_to_original(original: str, found: Vec<Replacement>) -> str {
     out
 }
 
-priv fn locate(content: str, fuzzy: str, old: str, path: str, index: u64, total: u64) -> (u64, u64)
-    fails { Refusal } {
-    let needle = fuzzy_normalize(old)
+priv fn locate(
+    content: str, normal_content: bool, fuzzy: str, old: str, path: str, index: u64, total: u64,
+) -> (u64, u64) fails { Refusal } {
     let exact = find_from(content, old, 0)
-    let loose = if needle == "" { Option.None<u64> } else { find_from(fuzzy, needle, 0) }
+    // Fast path: pure ASCII without trailing whitespace has identical exact and fuzzy views.
+    if normal_content && is_fuzzy_normal(old) {
+        let .Some(at) = exact else { fail not_found(path, index, total) }
+        if find_from(content, old, at + 1).is_none() { return (at, old.len) }
+        fail duplicate(path, index, total, count_occurrences(content, old))
+    }
+    let view_fuzzy = if normal_content { content } else { fuzzy }
+    let needle = if is_fuzzy_normal(old) { old.clone() } else { fuzzy_normalize(old) }
+    let loose = if needle == "" { Option.None<u64> } else { find_from(view_fuzzy, needle, 0) }
     if exact.is_none() && loose.is_none() { fail not_found(path, index, total) }
-    let exact_count = count_occurrences(content, old)
-    let loose_count = if needle == "" { 0u64 } else { count_occurrences(fuzzy, needle) }
+    let exact_count = if exact.is_some() { count_occurrences(content, old) } else { 0u64 }
+    let loose_count = if loose.is_some() { count_occurrences(view_fuzzy, needle) } else { 0u64 }
     let count = if exact_count > loose_count { exact_count } else { loose_count }
     if count > 1 { fail duplicate(path, index, total, count) }
     if exact is .Some(at) { return (at, old.len) }
     let at = loose ?? 0
-    let start = original_boundary(content, fuzzy, at, path)?
-    let end = original_boundary(content, fuzzy, at + needle.len, path)?
+    let start = original_boundary(content, view_fuzzy, at, path)?
+    let end = original_boundary(content, view_fuzzy, at + needle.len, path)?
     if fuzzy_normalize(content[start..end]) != needle { fail not_found(path, index, total) }
     (start, end - start)
 }

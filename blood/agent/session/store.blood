@@ -12,7 +12,47 @@ pub fn session_dir(agent_dir: str, cwd: str) -> str {
 const NO_MESSAGES: str = "(no messages)"
 
 /// What a picker shows for one session file, or nothing if the file is not a session.
+/// For version 3 files, scans lines with a streaming cursor and skips toolResult/image payloads
+/// instead of decoding the entire session into memory.
 pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let text = std.bytes.Bytes.from_vec(bytes).into_str_lossy()
+    let lines = std.text.split_views(text, "\n")
+    let header_idx: Option<u64> = .None
+    let header: Option<Header> = .None
+    for i in 0..lines.len() {
+        let line: view str = std.text.trim_view(lines[i])
+        if line.is_empty() || !is_json(line) { continue }
+        let .Ok(h) = try header_from(line.to_owned(), path) else { return .None }
+        header_idx = .Some(i)
+        header = .Some(h)
+        break
+    }
+    let .Some(h) = header else { return .None }
+    let start = (header_idx ?? 0) + 1
+    if h.version < FORMAT_VERSION { return session_info_legacy(path) }
+    let info = wire.SessionInfo {
+        path: path.clone(), id: h.id.clone(), cwd: h.cwd.clone(), name: .None,
+        modified_ms: h.at_ms, parent: h.parent_session.clone(),
+    }
+    let newest: u64 = 0
+    let said: Vec<str> = []
+    let pos: u64 = 0
+    for i in 0..lines.len() {
+        let len = lines[i].len()
+        let from = pos
+        let to = from + len
+        pos = to + 1
+        if i < start || len == 0 { continue }
+        if (try scan_session_info_line(text, from, to, mut info, mut newest, mut said)).is_err() { continue }
+    }
+    if newest > 0 { info.modified_ms = newest }
+    if info.first_prompt.is_empty() { info.first_prompt = NO_MESSAGES }
+    info.text = std.text.join(said, " ")
+    .Some(info)
+}
+
+priv fn session_info_legacy(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } {
     let .Some(s) = (try Session.read(path)).ok() else { return .None }
     let info = wire.SessionInfo { path: path.clone(), id: s.header.id.clone(), cwd: s.header.cwd.clone(), name: s.name(), modified_ms: s.header.at_ms, parent: s.header.parent_session.clone() }
     let newest: u64 = 0
@@ -39,6 +79,65 @@ pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } 
     if info.first_prompt.is_empty() { info.first_prompt = NO_MESSAGES }
     info.text = std.text.join(said, " ")
     .Some(info)
+}
+
+// Single-pass extraction for session listing: avoids decoding toolResult payloads, base64 images,
+// usage objects, and full Entry structures.
+priv fn scan_session_info_line(
+    text: str, from: u64, to: u64, mut info: wire.SessionInfo, mut newest: u64, mut said: Vec<str>,
+) fails { std.json.Bad } {
+    let line: view str = std.text.trim_view(text[from..to])
+    if line.is_empty() || !line.starts_with("{") || !line.ends_with("}") { return }
+    let c = std.json.Cursor.new(line)
+    let _id = c.field("id")?.as_str()?
+    let kind = c.field("type")?.as_str()?
+    if kind == "session_info" {
+        let raw_name = c.opt_str("name")?
+        info.name = match raw_name {
+            .Some(s) => {
+                let t = s.trim()
+                if t.is_empty() { .None } else { .Some(t) }
+            }
+            .None => .None,
+        }
+        return
+    }
+    if kind != "message" { return }
+    let m = c.field("message")?
+    let role = m.field("role")?.as_str()?
+    if role == "toolResult" {
+        info.messages += 1
+        return
+    }
+    if role != "user" && role != "assistant" { return }
+    info.messages += 1
+    let msg_ms = m.f64_or("timestamp", 0.0)?.to_u64()
+    let at = if msg_ms > 0 { msg_ms } else { iso_to_ms(c.str_or("timestamp", "") ?? "") ?? 0 }
+    if at > newest { newest = at }
+    let snippet = extract_text_content(m)?
+    if role == "user" && info.first_prompt.is_empty() { info.first_prompt = snippet.clone() }
+    said.push(snippet)
+}
+
+// Extracts only `"text"` blocks (or a string `content`) from a message cursor, skipping images,
+// thinking blocks, and tool calls without allocating intermediate wire blocks.
+priv fn extract_text_content(m: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(v) = m.opt_field("content")? else { return "" }
+    match v.kind()? {
+        .Str => v.as_str()?,
+        .Array => {
+            let parts: Vec<str> = []
+            let items = v
+            while items.next_elem()? is .Some(item) {
+                if !(item.kind()? is .Object) { continue }
+                if (item.str_or("type", "") ?? "") == "text" {
+                    parts.push(item.str_or("text", "") ?? "")
+                }
+            }
+            std.text.join(parts, " ")
+        }
+        _ => "",
+    }
 }
 
 /// Every session in `dir`, newest activity first. A missing directory has none.

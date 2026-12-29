@@ -31,11 +31,11 @@ priv enum CliEnd {
 /// The description the model sees for a Blood CLI tool.
 pub fn cli_description(name: str) -> str {
     match name {
-        "bgrep" => "Search text with Blood bgrep (ripgrep syntax). Include a path or stdin. Exit 1 = no matches. Example: [\"-n\",\"TODO\",\".\"].",
-        "bfd" => "Find files/dirs with Blood bfd (fd syntax, no exec). Supports --tracked for Git index. Example: [\"-e\",\"ts\",\".\",\"src\"].",
-        "bdu" => "Measure disk usage with Blood bdu (non-interactive). Example: [\"--top\",\"10\",\"--by-ext\",\".\"].",
-        "bjq" => "Query JSON/NDJSON files or stdin with Blood bjq (jq syntax). Example: [\"-r\",\".name\",\"package.json\"].",
-        "bawk" => "Process files or stdin with safe Blood bawk (AWK -safe). Example: [\"{print $$1}\",\"data.txt\"].",
+        "bgrep" => "Search text with Blood bgrep (ripgrep syntax). Include a path or stdin. Exit 1 = no matches. Key flags: -F (literal), -n (line numbers), -l (files only), -c (counts), -t TYPE, -g GLOB, -C N (context), -m N (max/file), -S (smart case). Example: [\"-n\",\"-F\",\"TODO\",\"src\"].",
+        "bfd" => "Find files/dirs with Blood bfd (fd syntax, no exec). Key flags: --tracked (fast Git index, no tree walk), -t f|d, -e EXT, -d N (depth), -H (hidden), -E GLOB, --changed-within 1d, --max-results N. Example: [\"--tracked\",\"-e\",\"ts\",\"src\"].",
+        "bdu" => "Measure disk usage with Blood bdu (non-interactive). Key flags: --top N, --by-ext, --json, -s, -h, -d N. Example: [\"--top\",\"10\",\"--by-ext\",\".\"].",
+        "bjq" => "Query JSON/NDJSON files or stdin with Blood bjq (jq syntax). Key flags: -r (raw), -c (compact), -s (slurp), --arg K V. Example: [\"-r\",\".name\",\"package.json\"].",
+        "bawk" => "Process files or stdin with safe Blood bawk (AWK -safe). Key flags: -F SEP, -v K=V. Example: [\"-F\",\",\",\"{print $$1}\",\"data.csv\"].",
         _ => "",
     }
 }
@@ -106,7 +106,17 @@ pub fn run_blood_cli(setup: Setup, name: str, args: Vec<str>, stdin: str, second
     let spawned = try spawn_bare(program, argv, setup.cwd)
     let child = match move spawned {
         .Ok(child) => child,
-        .Err(error) => { fail spawn_refusal(program, error.kind) }
+        .Err(error) => {
+            if error.kind is .NotFound && is_blood_cli(name) && setup.bank_dir != "" {
+                let fallback = "${setup.bank_dir}/$name"
+                match try spawn_bare(fallback, argv, setup.cwd) {
+                    .Ok(child2) => child2,
+                    .Err(_) => { fail spawn_refusal(program, error.kind) }
+                }
+            } else {
+                fail spawn_refusal(program, error.kind)
+            }
+        }
     }
     let pipes = Pipes {}
     pipes.input.push_bytes(std.bytes.of_str(stdin).view_of())
@@ -135,7 +145,24 @@ priv fn await_command(mut child: std.sys.IoChild, mut pipes: Pipes, deadline: u6
             std.sys.IoChild.close_stdin(mut child)
             input_open = false
         }
-        drain(mut child, mut pipes, CLI_POLL_NS)
+        if pipes.out_open || pipes.err_open {
+            drain(mut child, mut pipes, CLI_POLL_NS)
+        } else if exited.is_none() {
+            let left = deadline.saturating_sub(std.sys.Clock.now())
+            let wait = if left < CLI_POLL_NS { left } else { CLI_POLL_NS }
+            match try child.wait_within(wait) {
+                .Ok(.Some(exit)) => {
+                    match exit {
+                        .Code(code) => { exited = .Some(code.to_u64()) }
+                        .Signal(_) => { return .Killed }
+                        .Unknown => { return .Killed }
+                    }
+                    exited_at = std.sys.Clock.now()
+                }
+                .Ok(.None) => {}
+                .Err(_) => { return .Killed }
+            }
+        }
         if pipes.out.len() > MAX_CAPTURE_BYTES { return .Overflow { stream: "stdout" } }
         if pipes.err.len() > MAX_CAPTURE_BYTES { return .Overflow { stream: "stderr" } }
         if exited.is_none() {

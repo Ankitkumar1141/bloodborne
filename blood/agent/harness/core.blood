@@ -75,11 +75,14 @@ pub fn Core.declare_prompt(mut c: Core) needs { wire.Toolbox, std.sys.Clock, std
         inputs.tools.push(t.clone())
         tools.push(declaration_of(t))
     }
-    if prompt_change(c.session.prompt_state(), prompt_sections(inputs), tools, now_ms()) is .Some(change) {
+    let state = c.session.prompt_state()
+    let sections = prompt_sections(inputs)
+    if prompt_change(state, sections, tools, now_ms()) is .Some(change) {
         let _ = c.session.append("message") { mut w =>
             w.key("message")
             w.raw(change) ?? w.null()
         }?
+        state.sections = sections
     }
-    c.system = c.session.prompt_state().text()
+    c.system = state.text()
 }

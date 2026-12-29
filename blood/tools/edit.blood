@@ -227,13 +227,12 @@ priv fn read_utf8(path: str, shown: str) -> str needs { std.sys.Fs } fails { Ref
 }
 
 priv fn edit_details(shown: str, old: str, new: str) -> str {
-    let display = display_diff(old, new)
-    let patch = unified_patch(shown, old, new)
+    let rendered = render_edit_diff(shown, old, new)
     let w = std.json.Writer.new()
     w.object() { mut w =>
-        w.field_str("diff", display.text)
-        w.field_str("patch", patch)
-        if display.first_changed is .Some(line) { w.field_u64("firstChangedLine", line) }
+        w.field_str("diff", rendered.display.text)
+        w.field_str("patch", rendered.patch)
+        if rendered.display.first_changed is .Some(line) { w.field_u64("firstChangedLine", line) }
     }
     w.finish()
 }

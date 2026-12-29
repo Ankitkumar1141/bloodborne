@@ -3,9 +3,10 @@ namespace tools
 
 pub const BLOOD_CLI_NAMES: [str; 5] = ["bgrep", "bfd", "bdu", "bjq", "bawk"]
 
-pub const BANK_CLI_NAMES: [str; 20] = [
+pub const BANK_CLI_NAMES: [str; 28] = [
     "bbat", "bhead", "btail", "bwc", "bcut", "buniq", "btac",
     "bsha1sum", "bsha256sum", "bsha384sum", "bsha512sum", "bcksum", "bbase64",
+    "bbase32", "bsum", "bstrings", "brev", "bpaste", "bnproc", "bwhoami", "bid",
     "bbasename", "bdirname", "brealpath", "breadlink", "bstat", "bls", "bsed",
 ]
 

@@ -201,6 +201,40 @@ test "blood_scout returns compiler declarations and callers in a real Blood pack
     }
 }
 
+test "blood_scout resolves private Blood declarations and callers via blood map --outline" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-scout-privblood")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let home = std.test.TempDir.with_prefix("tools-scout-privblood-home")?
+        defer std.test.TempDir.close_quiet(move home)
+        let empty_home = home.path().clone()
+        std.sys.Fs.make_dir_all("$dir/src")?
+        put("$dir/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n")?
+        put("$dir/src/lib.blood", "namespace demo\n\npriv fn secret_helper() -> i64 { 7 }\n\npub fn caller_fn() -> i64 { secret_helper() }\n")?
+        let .Some(blood_bin) = find_blood_on_path() else { return }
+        let stub_bin = "$dir/bin"
+        write_stub_cli_tools(stub_bin)?
+        let blood_dir = parent_or_root(blood_bin)
+        let setup = setup_in(dir)
+        setup.bin_dir = stub_bin
+        setup.home = empty_home
+        setup.shell_env = ["PATH=$blood_dir:/usr/bin:/bin"]
+        let report = run_scout(setup, "{\"symbol\":\"secret_helper\",\"path\":\"src\"}", ["bgrep", "bfd"])
+        assert report.contains("Compiler declarations:\n")
+        assert report.contains("secret_helper() -> i64")
+        assert report.contains("Compiler callers:\n")
+        assert report.contains("demo.secret_helper <- demo.caller_fn")
+    }
+}
+
+test "blood_scout parses batched multi-symbol blood show items responses" {
+    let out: Vec<str> = []
+    let raw = "{\"ok\":true,\"count\":2,\"items\":[{\"target\":\"b.fn1\",\"callers\":[{\"file\":\"b.blood\",\"name\":\"b.use\",\"line\":9}]},{\"target\":\"a.fn1\",\"callers\":[]}]}"
+    append_callers_batch(["a.fn1", "b.fn1"], raw, mut out)
+    assert out == ["a.fn1: no direct callers", "b.fn1 <- b.use  b.blood:9"]
+}
+
 test "blood_scout notes declarations it did not query for callers" {
     provide { std.sys.Host, wire.Abort.Never } {
         let temp = std.test.TempDir.with_prefix("tools-scout-many")?

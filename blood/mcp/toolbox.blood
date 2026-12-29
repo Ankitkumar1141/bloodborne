@@ -43,34 +43,53 @@ pub struct Manager {
     inherited_env: Vec<(str, str)> = [],
 }
 
-/// Starts every enabled server in `config`, capturing failures per server as startup notices.
+/// Starts every enabled server in `config` (in parallel when more than one is enabled),
+/// capturing failures per server as startup notices.
 pub fn Manager.start(
     config: LoadedConfig, allow_mcp: Option<Vec<str>>, exclude: Vec<str>,
     version: str, tmp_dir: str, inherited_env: Vec<(str, str)>,
-) -> Manager needs { ai.Transport, std.sys.Process, std.sys.Clock, wire.Abort } {
-    let slots: Vec<ServerSlot> = []
+) -> Manager needs { ai.Transport, std.sys.Process, std.sys.Clock, std.tasks.Tasks, wire.Abort } {
+    let enabled = 0u64
     for srv in config.servers {
-        if !srv.enabled {
-            slots.push(ServerSlot { config: srv.clone() })
-            continue
+        if srv.enabled { enabled += 1 }
+    }
+    let slots: Vec<ServerSlot> = Vec.new_linear()
+    if enabled > 1 {
+        scope {
+            let pending: Vec<std.tasks.Task<ServerSlot, std.tasks.NoError>> = Vec.new_linear()
+            for i in 0u64..config.servers.len() {
+                pending.push_linear(fork { start_slot(config.servers[i].clone(), version, inherited_env) })
+            }
+            std.Vec.drain_with(move pending) { move task =>
+                slots.push_linear(std.tasks.Task.join_ok(move task))
+            }
         }
-        let client = connect_server(srv.clone(), version, inherited_env)
-        let tools = client.tools.clone()
-        let instructions = client.instructions.clone()
-        let has_resources = client.has_resources
-        let connected = client.connected
-        let error = client.error.clone()
-        let conn: Option<McpClient> = if connected { .Some(move client) } else {
-            client.close()
-            .None
+    } else {
+        for srv in config.servers {
+            slots.push_linear(start_slot(srv.clone(), version, inherited_env))
         }
-        slots.push(ServerSlot {
-            config: srv.clone(), tools, instructions, has_resources, connected, error, conn: move conn,
-        })
     }
     Manager {
         slots: move slots, allow_mcp: allow_mcp.clone(), exclude: exclude.clone(), config_errors: config.errors.clone(),
         version: version.clone(), tmp_dir: tmp_dir.clone(), inherited_env: inherited_env.clone(),
+    }
+}
+
+priv fn start_slot(move srv: ServerConfig, version: str, inherited_env: Vec<(str, str)>) -> ServerSlot
+    needs { ai.Transport, std.sys.Process, std.sys.Clock, wire.Abort } {
+    if !srv.enabled { return ServerSlot { config: move srv } }
+    let client = connect_server(srv, version, inherited_env)
+    let tools = client.tools.clone()
+    let instructions = client.instructions.clone()
+    let has_resources = client.has_resources
+    let connected = client.connected
+    let error = client.error.clone()
+    let conn: Option<McpClient> = if connected { .Some(move client) } else {
+        client.close()
+        .None
+    }
+    ServerSlot {
+        config: move srv, tools, instructions, has_resources, connected, error, conn: move conn,
     }
 }
 

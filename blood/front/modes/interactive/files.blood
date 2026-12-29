@@ -2,10 +2,49 @@
 namespace front
 
 priv const FILES_MAX: u64 = 20_000
+priv const BFD_TIMEOUT_NS: u64 = 5_000_000_000
 
 /// Paths below `root`, relative to it, directories with a trailing slash. Ignored files and
-/// `.git` are left out; hidden files are kept.
-pub fn list_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+/// `.git` are left out; hidden files are kept. Uses native multi-threaded `bfd` when installed,
+/// falling back to the built-in directory walker.
+pub fn list_files(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if bfd_list_files(root) is .Some(found) { return found }
+    walk_list_files(root)
+}
+
+priv fn bfd_list_files(root: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(bfd) = find_bfd() else { return .None }
+    let limit = "$FILES_MAX"
+    let .Some(raw) = program_output(bfd, ["-H", "-E", ".git", "--max-results", limit, "-C", root.clone()], BFD_TIMEOUT_NS) else {
+        return .None
+    }
+    let text = str.from_utf8_lossy(raw.view_of())
+    let out: Vec<str> = []
+    for line in std.text.split_views(text, "\n") {
+        if line.is_empty() || line == "." || line == "./" { continue }
+        out.push(line.to_owned())
+        if out.len() >= FILES_MAX { break }
+    }
+    .Some(out)
+}
+
+priv fn find_bfd() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("BLOODBORNE_BIN_DIR") is .Some(dir) {
+        let candidate = std.path.join(dir, "bfd")
+        if std.sys.which(candidate, .BinaryOnly) is .Some(found) { return .Some(found) }
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let local = std.path.join(home, ".local/bin/bfd")
+        if std.sys.which(local, .BinaryOnly) is .Some(found) { return .Some(found) }
+        let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+        let data = if xdg.starts_with("/") { xdg } else { std.path.join(home, ".local/share") }
+        let bank = std.path.join(data, "blood-bank/bin/bfd")
+        if std.sys.which(bank, .BinaryOnly) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn walk_list_files(root: str) -> Vec<str> needs { std.sys.Fs } {
     let options = walk.Options.new([root.clone()])
     options.hidden = true
     let walker = walk.Walk.new(options)

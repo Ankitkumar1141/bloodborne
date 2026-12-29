@@ -31,6 +31,8 @@ pub fn run_doctor(a: Args, place: Place) -> u8
     }
     let setup = tool_setup(place, place.cwd, settings)
     for c in tool_checks(setup) { checks.push(c.clone()) }
+    checks.push(blood_bank_check(setup))
+    checks.push(blood_compiler_check(setup))
     checks.push(shell_check(setup))
     checks.push(gh_check())
     checks.push(agent_dir)
@@ -115,6 +117,8 @@ pub fn tool_checks(setup: tools.Setup) -> Vec<Check> needs { std.sys.Env, std.sy
         let path = "$dir/$name"
         if std.sys.which(path, .BinaryOnly) is .Some(_) {
             out.push(Check { state: .Ok, text: "$name: $path" })
+        } else if !setup.bank_dir.is_empty() && std.sys.which("${setup.bank_dir}/$name", .BinaryOnly) is .Some(bank_path) {
+            out.push(Check { state: .Ok, text: "$name: $bank_path (blood-bank fallback)" })
         } else if std.sys.which(name, .BinaryOnly) is .Some(other) {
             let folder = std.path.parent(other) ?? "/"
             out.push(Check { state: .Warn, text: "$name: found at $other, but it is only run from $dir. Set BLOODBORNE_BIN_DIR=$folder to use it" })
@@ -123,6 +127,36 @@ pub fn tool_checks(setup: tools.Setup) -> Vec<Check> needs { std.sys.Env, std.sy
         }
     }
     out
+}
+
+/// Optional blood-bank tools used for fast native `bash` read routing.
+pub fn blood_bank_check(setup: tools.Setup) -> Check needs { std.sys.Env, std.sys.Fs } {
+    if setup.bank_dir.is_empty() {
+        return Check { state: .Ok, text: "blood-bank: disabled (optional)" }
+    }
+    let found: u64 = 0
+    for name in tools.BANK_CLI_NAMES {
+        if std.sys.which("${setup.bank_dir}/$name", .BinaryOnly) is .Some(_) { found += 1 }
+    }
+    let total = tools.BANK_CLI_NAMES.len()
+    if found == 0 {
+        return Check { state: .Ok, text: "blood-bank: not installed in ${setup.bank_dir} (optional)" }
+    }
+    Check { state: .Ok, text: "blood-bank: $found/$total read tools in ${setup.bank_dir}" }
+}
+
+/// Optional `blood` compiler binary used by `blood_scout` in Blood workspaces.
+pub fn blood_compiler_check(setup: tools.Setup) -> Check needs { std.sys.Env, std.sys.Fs } {
+    if (try tools.tool_directory(setup)).ok() is .Some(dir) && std.sys.which("$dir/blood", .BinaryOnly) is .Some(p) {
+        return Check { state: .Ok, text: "blood: $p" }
+    }
+    if std.sys.which("blood", .BinaryOnly) is .Some(p) {
+        return Check { state: .Ok, text: "blood: $p" }
+    }
+    if !setup.home.is_empty() && std.sys.which("${setup.home}/.blood/bin/blood", .BinaryOnly) is .Some(p) {
+        return Check { state: .Ok, text: "blood: $p" }
+    }
+    Check { state: .Ok, text: "blood: not installed (optional; blood_scout falls back to bgrep/bfd)" }
 }
 
 /// The shell that runs bash commands.
@@ -168,10 +202,11 @@ priv fn model_checks(a: Args, place: Place, setup: tools.Setup, settings: agent.
     let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
     let acp_settings = tools.resolve_acp_settings(settings.raw, settings.global)
     let models_store = std.path.join(place.agent_dir, "models-store.json")
+    let agy_cache = std.path.join(place.agent_dir, "antigravity-models.json")
     let models = provide {
         ai.Provider.Live(config.clone()),
         tools.Provider.Claude(setup, claude_program),
-        tools.Provider.Antigravity(setup, agy_program),
+        tools.Provider.Antigravity(setup, agy_program, agy_cache),
         tools.Provider.Acp(setup, acp_settings, models_store),
     } { wire.Provider.models() }
     let out: Vec<Check> = []

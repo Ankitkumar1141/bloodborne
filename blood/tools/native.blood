@@ -19,7 +19,14 @@ pub struct Route {
 pub fn cli_binary(setup: Setup, name: str) -> Option<str> needs { std.sys.Fs } {
     let tried = try binary_path(setup, name)
     match tried {
-        .Ok(.Some(path)) => if path_exists(path) { .Some(path) } else { .None },
+        .Ok(.Some(path)) => {
+            if path_exists(path) { return .Some(path) }
+            if is_blood_cli(name) && setup.bank_dir != "" {
+                let fallback = "${setup.bank_dir}/$name"
+                if path_exists(fallback) { return .Some(fallback) }
+            }
+            .None
+        }
         _ => .None,
     }
 }
@@ -54,6 +61,11 @@ pub fn route_command(command: str) -> Option<Route> {
     // A path to a program could be any build of it.
     if program.contains("/") { return .None }
     let rest = words.slice(1, words.len())
+    // Direct invocations of the five Blood CLI binaries bypass the shell too; safety flag refusals
+    // or non-zero exits (except bgrep's exit 1 no-match) still fall back cleanly to the shell.
+    if is_blood_cli(program) {
+        return .Some(Route { tool: program.clone(), args: rest, any_exit_to_shell: program != "bgrep" })
+    }
     if program == "grep" || program == "egrep" || program == "fgrep" {
         return grep_route(program, rest, false)
     }
@@ -96,7 +108,7 @@ priv struct BankRoute {
 // File-changing commands, sort, diff and comm stay with the shell: the shell runs a command
 // again when the tool fails, which is only safe for commands that read, and sort/diff/comm give
 // other results.
-priv const BANK_ROUTES: [BankRoute; 19] = [
+priv const BANK_ROUTES: [BankRoute; 27] = [
     BankRoute { program: "cat", tool: "bbat", flags: "", valued: "", least: 1, most: NO_LIMIT },
     BankRoute { program: "head", tool: "bhead", flags: "qv", valued: "nc", least: 1, most: NO_LIMIT, either: "qvnc", prints_names: true },
     BankRoute { program: "tail", tool: "btail", flags: "qv", valued: "nc", least: 1, most: NO_LIMIT, either: "qvnc", prints_names: true },
@@ -110,6 +122,14 @@ priv const BANK_ROUTES: [BankRoute; 19] = [
     BankRoute { program: "sha512sum", tool: "bsha512sum", flags: "", valued: "", least: 1, most: NO_LIMIT },
     BankRoute { program: "cksum", tool: "bcksum", flags: "", valued: "", least: 1, most: NO_LIMIT },
     BankRoute { program: "base64", tool: "bbase64", flags: "", valued: "w", least: 1, most: 1 },
+    BankRoute { program: "base32", tool: "bbase32", flags: "", valued: "w", least: 1, most: 1 },
+    BankRoute { program: "sum", tool: "bsum", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "strings", tool: "bstrings", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "rev", tool: "brev", flags: "", valued: "", least: 1, most: NO_LIMIT },
+    BankRoute { program: "paste", tool: "bpaste", flags: "s", valued: "d", least: 1, most: NO_LIMIT },
+    BankRoute { program: "nproc", tool: "bnproc", flags: "", valued: "", least: 0, most: 0 },
+    BankRoute { program: "whoami", tool: "bwhoami", flags: "", valued: "", least: 0, most: 0 },
+    BankRoute { program: "id", tool: "bid", flags: "ugn", valued: "", least: 0, most: 0, either: "ug", needs: "ug" },
     BankRoute { program: "basename", tool: "bbasename", flags: "a", valued: "s", least: 1, most: NO_LIMIT },
     BankRoute { program: "dirname", tool: "bdirname", flags: "", valued: "", least: 1, most: NO_LIMIT },
     BankRoute { program: "realpath", tool: "brealpath", flags: "", valued: "", least: 1, most: NO_LIMIT },
@@ -293,7 +313,7 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
         if options && word == "--" {
             options = false
         } else if options && word.starts_with("--") {
-            if word == "--hidden" || word == "--no-ignore" {
+            if is_grep_long_bool(word, ripgrep) {
                 flags.push(word.clone())
             } else if word == "--include" || word == "--glob" {
                 if i + 1 >= rest.len() { return .None }
@@ -303,6 +323,18 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
             } else if word.starts_with("--include=") {
                 flags.push("-g")
                 flags.push(word[10u64..word.len].clone())
+            } else if word.starts_with("--glob=") {
+                flags.push("-g")
+                flags.push(word[7u64..word.len].clone())
+            } else if is_grep_long_valued(word, ripgrep) {
+                if word == "--regexp" { has_pattern = true }
+                if i + 1 >= rest.len() { return .None }
+                flags.push(word.clone())
+                i += 1
+                flags.push(rest[i].clone())
+            } else if is_grep_long_eq(word, ripgrep) {
+                if word.starts_with("--regexp=") { has_pattern = true }
+                flags.push(word.clone())
             } else {
                 return .None
             }
@@ -315,10 +347,14 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
                 } else if flag == 'E' {
                     // Extended patterns are what bgrep matches.
                 } else if flag == 'i' || flag == 'v' || flag == 'w' || flag == 'x'
-                    || flag == 'n' || flag == 'c' || flag == 'l' || flag == 'F' || flag == 'H' {
+                    || flag == 'n' || flag == 'c' || flag == 'l' || flag == 'F' || flag == 'H'
+                    || flag == 'q'
+                    || (ripgrep && (flag == 'S' || flag == 's' || flag == 'N' || flag == 'I'
+                        || flag == 'o' || flag == 'u' || flag == 'L' || flag == 'b')) {
                     flags.push(one_flag(word, j))
                 } else if flag == 'e' || flag == 'm' || flag == 'A' || flag == 'B' || flag == 'C'
-                    || flag == 'g' {
+                    || flag == 'g'
+                    || (ripgrep && (flag == 't' || flag == 'T' || flag == 'd' || flag == 'M')) {
                     flags.push(one_flag(word, j))
                     if flag == 'e' { has_pattern = true }
                     if j + 1 < word.len {
@@ -360,6 +396,38 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
     .Some(Route { tool: "bgrep", args })
 }
 
+priv fn is_grep_long_bool(word: str, ripgrep: bool) -> bool {
+    if word == "--hidden" || word == "--no-ignore" || word == "--fixed-strings"
+        || word == "--ignore-case" || word == "--word-regexp" || word == "--line-regexp"
+        || word == "--invert-match" || word == "--line-number" || word == "--count"
+        || word == "--files-with-matches" || word == "--files-without-match"
+        || word == "--quiet" || word == "--with-filename" {
+        return true
+    }
+    ripgrep && (word == "--smart-case" || word == "--case-sensitive" || word == "--no-line-number"
+        || word == "--count-matches" || word == "--files" || word == "--no-heading"
+        || word == "--no-filename" || word == "--only-matching" || word == "--column"
+        || word == "--no-ignore-vcs" || word == "--unrestricted" || word == "--follow"
+        || word == "--trim" || word == "--vimgrep" || word == "--stats"
+        || word == "--no-messages" || word == "--sort-files")
+}
+
+priv fn is_grep_long_valued(word: str, ripgrep: bool) -> bool {
+    if word == "--max-count" || word == "--after-context" || word == "--before-context"
+        || word == "--context" || word == "--regexp" {
+        return true
+    }
+    ripgrep && (word == "--iglob" || word == "--type" || word == "--type-not"
+        || word == "--max-depth" || word == "--max-columns" || word == "--max-filesize"
+        || word == "--sort" || word == "--sortr")
+}
+
+priv fn is_grep_long_eq(word: str, ripgrep: bool) -> bool {
+    let eq = find_byte(word, '=', 2)
+    let .Some(at) = eq else { return false }
+    is_grep_long_valued(word[0u64..at], ripgrep)
+}
+
 /// fd as `bfd`, whose flags follow fd's for everything listed here.
 priv fn fd_route(rest: Vec<str>) -> Option<Route> {
     let args: Vec<str> = []
@@ -387,7 +455,7 @@ priv fn fd_route(rest: Vec<str>) -> Option<Route> {
                 args.push(word.clone())
                 i += 1
                 args.push(rest[i].clone())
-            } else if word.starts_with("--strip-cwd-prefix") {
+            } else if word.starts_with("--strip-cwd-prefix") || is_fd_long_eq(word) {
                 args.push(word.clone())
             } else {
                 return .None
@@ -422,6 +490,16 @@ priv fn fd_route(rest: Vec<str>) -> Option<Route> {
         i += 1
     }
     .Some(Route { tool: "bfd", args })
+}
+
+priv fn is_fd_long_eq(word: str) -> bool {
+    let .Some(at) = find_byte(word, '=', 2) else { return false }
+    let key = word[0u64..at]
+    key == "--extension" || key == "--type" || key == "--max-depth"
+        || key == "--min-depth" || key == "--exact-depth" || key == "--exclude"
+        || key == "--size" || key == "--max-results" || key == "--threads"
+        || key == "--changed-within" || key == "--changed-before"
+        || key == "--base-directory"
 }
 
 /// The simple find forms as `bfd`: starting paths and one of -name, -iname, -type, -maxdepth,
@@ -521,6 +599,8 @@ priv fn ls_route(rest: Vec<str>) -> Option<Route> {
 priv fn du_route(rest: Vec<str>) -> Option<Route> {
     let summarize = false
     let human = false
+    let total = false
+    let unit = ""
     let paths: Vec<str> = []
     let options = true
     for word in rest {
@@ -530,6 +610,8 @@ priv fn du_route(rest: Vec<str>) -> Option<Route> {
             summarize = true
         } else if options && word == "--human-readable" {
             human = true
+        } else if options && word == "--total" {
+            total = true
         } else if options && word.starts_with("--") {
             return .None
         } else if options && word.len > 1 && word.starts_with("-") {
@@ -539,6 +621,11 @@ priv fn du_route(rest: Vec<str>) -> Option<Route> {
                     summarize = true
                 } else if flag == 'h' {
                     human = true
+                } else if flag == 'c' {
+                    total = true
+                } else if flag == 'b' || flag == 'k' || flag == 'm' {
+                    if unit != "" { return .None }
+                    unit = one_flag(word, j)
                 } else {
                     return .None
                 }
@@ -547,9 +634,11 @@ priv fn du_route(rest: Vec<str>) -> Option<Route> {
             paths.push(word.clone())
         }
     }
-    if !summarize { return .None }
+    if !summarize || (human && unit != "") { return .None }
     let args: Vec<str> = ["-s"]
     if human { args.push("-h") }
+    if unit != "" { args.push(unit) }
+    if total { args.push("-c") }
     if paths.len() == 0 { args.push(".") }
     for path in paths { args.push(path.clone()) }
     .Some(Route { tool: "bdu", args })

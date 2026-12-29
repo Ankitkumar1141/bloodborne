@@ -216,8 +216,24 @@ priv fn watch(
                 }
                 .Err(error) => { if !(error.kind is .TimedOut) { open = false } }
             }
+        } else if ending.code.is_none() {
+            let wait = match deadline {
+                .Some(at) => std.num.min<u64>(POLL_NS, at.saturating_sub(now)),
+                .None => POLL_NS,
+            }
+            match try child.wait_within(wait) {
+                .Ok(.Some(exit)) => {
+                    ending.code = .Some(exit_code(exit))
+                    ending.exited_at = std.sys.Clock.now()
+                }
+                .Ok(.None) => {}
+                .Err(_) => {
+                    ending.code = .Some(1)
+                    ending.exited_at = std.sys.Clock.now()
+                }
+            }
         } else {
-            std.sys.Clock.sleep(std.time.millis(5))
+            std.sys.Clock.sleep(std.time.millis(1))
         }
         let after = std.sys.Clock.now()
         if dirty && after - last_update >= UPDATE_EVERY_NS {

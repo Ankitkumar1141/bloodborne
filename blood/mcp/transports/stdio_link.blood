@@ -219,7 +219,8 @@ priv fn child_read_step(mut child: std.sys.IoChild, mut stdout_buf: std.bytes.By
 
 priv fn child_drain_stderr(mut child: std.sys.IoChild, mut stderr_tail: std.bytes.Bytes) needs { std.sys.Clock } {
     let chunk = std.bytes.Bytes.new()
-    let read = try child.read_stderr_within(mut chunk, 1_000_000u64)
+    // Non-blocking poll so stdout-heavy exchanges never sleep waiting on a silent stderr pipe.
+    let read = try child.read_stderr_within(mut chunk, 0u64)
     if read is .Ok(n) && n > 0 {
         stderr_tail.push_bytes(chunk.view_of())
         if stderr_tail.len() > MAX_STDERR_TAIL {

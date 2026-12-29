@@ -180,3 +180,14 @@ test "a rule several tools share is given once, and a search tool replaces the b
     assert s[2].text.split("Native.").len() == 2
     assert !s[2].text.contains("Use bash for file operations")
 }
+
+test "preamble overrides the opening while keeping tools and rules" {
+    let s = prompt_sections(PromptInputs {
+        cwd: "/w",
+        preamble: .Some("Subagent role."),
+        tools: [tool("bgrep", "Search", ["Use Blood CLI tools."])],
+    })
+    assert s[0].text == "Subagent role."
+    assert s[1].text.contains("<tools>\n- bgrep: Search")
+    assert s[2].text.contains("<rules>\n- Use Blood CLI tools.")
+}

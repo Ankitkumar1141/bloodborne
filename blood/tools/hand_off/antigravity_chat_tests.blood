@@ -95,7 +95,7 @@ test "antigravity lists the models agy offers, with their thinking levels" {
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
         install_agy(dir)?
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
             let models = wire.Provider.models()
             assert models.len() == 2
             let found: Vec<wire.Model> = []
@@ -110,13 +110,55 @@ test "antigravity lists the models agy offers, with their thinking levels" {
             assert requests[1].contains("\"method\":\"session/new\"") && requests[1].contains("\"mcpServers\":[]")
         }
         // Without a catalog the built-in list is still offered.
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy"), "") } {
             let models = wire.Provider.models()
             assert models.len() == 1 + 8
             let neon = models.filter(|m| m.provider == ANTIGRAVITY_PROVIDER && m.id == "gemini-4-neon")[0]
             assert neon.reasoning && neon.levels().contains(wire.Thinking.XHigh)
         }
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in("/tmp"), .None) } { assert wire.Provider.models().len() == 1 }
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in("/tmp"), .None, "") } { assert wire.Provider.models().len() == 1 }
+    }
+}
+
+test "antigravity caches discovered models on disk and invalidates when binary or refresh changes" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-agy-cache")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        install_agy(dir)?
+        let cache = "$dir/cache/antigravity-models.json"
+        // Cold run discovers models and writes cache.
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), cache) } {
+            let models = wire.Provider.models().filter(|m| m.provider == ANTIGRAVITY_PROVIDER)
+            assert models.len() == 1 && models[0].id == "gemini-4-neon"
+            assert models[0].levels().len() == 3
+        }
+        assert path_exists(cache)
+        std.sys.Fs.remove("$dir/requests")?
+        // Warm run reads from cache without spawning agy.
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), cache) } {
+            let models = wire.Provider.models().filter(|m| m.provider == ANTIGRAVITY_PROVIDER)
+            assert models.len() == 1 && models[0].id == "gemini-4-neon"
+            assert models[0].levels().len() == 3
+        }
+        assert contents("$dir/requests") == "<missing>"
+        // BLOODBORNE_REFRESH_MODELS=1 bypasses the cache.
+        let refresh = setup_in(dir)
+        refresh.shell_env = ["BLOODBORNE_REFRESH_MODELS=1"]
+        provide { AgyKeys("p"), tools.Provider.Antigravity(refresh, .Some("$dir/agy"), cache) } {
+            let models = wire.Provider.models().filter(|m| m.provider == ANTIGRAVITY_PROVIDER)
+            assert models.len() == 1 && models[0].id == "gemini-4-neon"
+        }
+        assert contents("$dir/requests").contains("\"method\":\"session/new\"")
+        std.sys.Fs.remove("$dir/requests")?
+        // Updating the binary invalidates the cache.
+        put("$dir/agy", "${FAKE_AGY_CHAT}\n# updated\n")?
+        let _ = bash_says(setup_in(dir), "chmod +x agy")
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), cache) } {
+            let models = wire.Provider.models().filter(|m| m.provider == ANTIGRAVITY_PROVIDER)
+            assert models.len() == 1 && models[0].id == "gemini-4-neon"
+        }
+        assert contents("$dir/requests").contains("\"method\":\"session/new\"")
     }
 }
 
@@ -126,7 +168,7 @@ test "a conversation runs on agy, gives its tool calls to the session, and goes 
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
         install_agy(dir)?
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
             let heard: Vec<str> = []
             let req = agy_request([agy_user("two calls")])
             let asked = agy_converse(req, mut heard)
@@ -183,7 +225,7 @@ test "a custom agy model id is set through session/set_model" {
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path().clone()
         install_agy(dir)?
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
             let heard: Vec<str> = []
             let req = agy_request([agy_user("plain")])
             req.model.id = "gemini-4-neon-high".clone()
@@ -202,13 +244,13 @@ test "antigravity failures say why, and a missing program is not a sign-in probl
         let dir = temp.path().clone()
         install_agy(dir)?
         let heard: Vec<str> = []
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
             let refused = agy_converse(agy_request([agy_user("error")]), mut heard)
             assert refused.stop == .Error && refused.error is .Some(why) && why.starts_with("antigravity: model down") && why.contains("agy login")
             let crashed = agy_converse(agy_request([agy_user("crash")]), mut heard)
             assert crashed.stop == .Error && crashed.error is .Some(why) && why.starts_with("antigravity: ") && why.contains("agy login")
         }
-        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy")) } {
+        provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("/nowhere/agy"), "") } {
             let missing = agy_converse(agy_request([agy_user("x")]), mut heard)
             assert missing.stop == .Error && missing.error is .Some(why) && !why.contains("agy login")
         }
@@ -222,7 +264,7 @@ test "a summary gets no tools, and an abort stops agy" {
         let dir = temp.path().clone()
         install_agy(dir)?
         provide { wire.Abort.Never } {
-            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
                 let heard: Vec<str> = []
                 let req = agy_request([agy_user("plain")])
                 req.tools = []
@@ -232,7 +274,7 @@ test "a summary gets no tools, and an abort stops agy" {
             }
         }
         provide { AcpStopOnce("$dir/ready") } {
-            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy")) } {
+            provide { AgyKeys("p"), tools.Provider.Antigravity(setup_in(dir), .Some("$dir/agy"), "") } {
                 let heard: Vec<str> = []
                 let stopped = agy_converse(agy_request([agy_user("wait")]), mut heard)
                 assert stopped.stop == .Aborted && stopped.response_id is .None && acp_blocks_text(stopped.content) == "Hm"

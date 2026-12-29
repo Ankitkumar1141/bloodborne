@@ -3,8 +3,8 @@ namespace agent
 
 priv fn mixed_specs() -> Vec<wire.ToolSpec> {
     [
-        wire.ToolSpec { name: "read", description: "Read", schema: "{}", access: .Read },
-        wire.ToolSpec { name: "bgrep", description: "Search", schema: "{}", access: .Read },
+        wire.ToolSpec { name: "read", description: "Read", schema: "{}", access: .Read, snippet: "Read files", guidelines: ["Use read."] },
+        wire.ToolSpec { name: "bgrep", description: "Search", schema: "{}", access: .Read, snippet: "Search with bgrep", guidelines: ["Use Blood CLI tools."] },
         wire.ToolSpec { name: "write", description: "Write", schema: "{}", access: .Edit },
         wire.ToolSpec { name: "bash", description: "Bash", schema: "{}", access: .Execute },
     ]
@@ -80,6 +80,8 @@ test "task explore runs read-only without recursion, emits progress, and isolate
     assert s.stage.requests.len() == 4
     let child_tools = spec_names(s.stage.requests[1].tools)
     assert child_tools == ["read", "bgrep"]
+    assert s.stage.requests[1].system.contains("<tools>\n- read: Read files\n- bgrep: Search with bgrep")
+    assert s.stage.requests[1].system.contains("<rules>\n- Use read.\n- Use Blood CLI tools.")
     assert s.stage.ran == ["bgrep"]
     let saw_update = false
     for e in s.events {

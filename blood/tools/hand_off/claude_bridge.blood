@@ -138,7 +138,8 @@ pub fn Bridge.give(mut b: Bridge, call_id: str, content: Vec<wire.Block>, is_err
 /// Reads what `claude` asks and answers what can be answered.
 pub fn Bridge.serve(mut b: Bridge) needs { std.sys.Clock } {
     feed(mut b.relay, mut b.pipes)
-    drain(mut b.relay, mut b.pipes, 1000000)
+    // Poll non-blockingly so active model streaming never stalls on the MCP relay.
+    drain(mut b.relay, mut b.pipes, 0u64)
     for line in take_lines(mut b.pipes) { b.hear(line) }
     if b.relist_until > 0 {
         if std.sys.Clock.now() < b.relist_until { return }

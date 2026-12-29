@@ -141,6 +141,17 @@ test "scout asks for blood_scout and is refused without it" {
         == ["blood_scout|false|sym|.", "found"]
 }
 
+test "extended Blood CLI helpers dispatch literal search, file match, tracked files and extension queries" {
+    assert conversation(program(r#"print(search_literal("a.b", "src"))"#), ["bgrep"], ["hit\n"])
+        == ["bgrep|false|-n|-F|--|a.b|src", "hit\n"]
+    assert conversation(program(r#"print(files_matching("foo", "src"))"#), ["bgrep"], ["a.blood\n"])
+        == ["bgrep|false|-l|--|foo|src", "a.blood\n"]
+    assert conversation(program(r#"print(tracked_files("main", "."))"#), ["bfd"], ["main.blood\n"])
+        == ["bfd|false|--tracked|-t|f|--|main|.", "main.blood\n"]
+    assert conversation(program(r#"print(files_ext("blood", "src"))"#), ["bfd"], ["a.blood\n"])
+        == ["bfd|false|-t|f|-e|blood|--||src", "a.blood\n"]
+}
+
 test "a denied tool anywhere reachable refuses the program before any call" {
     let source = r#"fn main() needs { Tools, Output } {
     print(files("a", "."))

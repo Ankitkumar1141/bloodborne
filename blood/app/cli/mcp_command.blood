@@ -18,7 +18,7 @@ Options:
 
 /// Runs the `mcp` CLI subcommand and returns the process exit code.
 pub fn run_mcp_command(args: Vec<str>, place: Place, trusted: bool) -> u8
-    needs { ai.Transport, wire.Abort, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    needs { ai.Transport, wire.Abort, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         say("${ink_for(1).usage(MCP_USAGE, USAGE_COLUMN)}\n")
         return 0
@@ -39,7 +39,7 @@ pub fn run_mcp_command(args: Vec<str>, place: Place, trusted: bool) -> u8
 }
 
 priv fn mcp_list(place: Place, trusted: bool) -> u8
-    needs { ai.Transport, wire.Abort, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    needs { ai.Transport, wire.Abort, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let env: Map<str, str> = Map.new()
     for (k, v) in std.sys.Env.vars() { env.insert(k.clone(), v.clone()) }
     let loaded = mcp.load_mcp_config(place.agent_dir, place.cwd, place.home, trusted, env)

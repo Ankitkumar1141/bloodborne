@@ -36,32 +36,64 @@ pub fn feed(mut child: std.sys.IoChild, mut pipes: Pipes) {
     }
 }
 
-/// Reads whatever output arrives within `wait_ns`.
+/// Reads whatever output arrives within `wait_ns`. When `stdout` yields bytes or was already
+/// waited on, `stderr` is polled without sleeping, and additional ready stdout bytes are drained
+/// in the same turn (bounded so callers keep checking aborts and buffer limits).
 pub fn drain(mut child: std.sys.IoChild, mut pipes: Pipes, wait_ns: u64) needs { std.sys.Clock } {
     let waited = false
+    let got_data = false
     let chunk = std.bytes.Bytes.new()
     if pipes.out_open {
         let read = try child.read_stdout_within(mut chunk, wait_ns)
         waited = true
         match read {
             .Ok(count) => {
-                if count == 0 { pipes.out_open = false } else { pipes.out.push_bytes(chunk.view_of()) }
+                if count == 0 {
+                    pipes.out_open = false
+                } else {
+                    pipes.out.push_bytes(chunk.view_of())
+                    got_data = true
+                    let burst = count
+                    while burst < 65536 {
+                        chunk.clear()
+                        match try child.read_stdout_within(mut chunk, 0u64) {
+                            .Ok(more) => {
+                                if more == 0 {
+                                    pipes.out_open = false
+                                    break
+                                }
+                                pipes.out.push_bytes(chunk.view_of())
+                                burst += more
+                            }
+                            .Err(error) => {
+                                if !(error.kind is .TimedOut) { pipes.out_open = false }
+                                break
+                            }
+                        }
+                    }
+                }
             }
             .Err(error) => { if !(error.kind is .TimedOut) { pipes.out_open = false } }
         }
     }
     if pipes.err_open {
         chunk.clear()
-        let read = try child.read_stderr_within(mut chunk, if waited { 1000000u64 } else { wait_ns })
+        let err_wait = if waited { 0u64 } else { wait_ns }
+        let read = try child.read_stderr_within(mut chunk, err_wait)
         waited = true
         match read {
             .Ok(count) => {
-                if count == 0 { pipes.err_open = false } else { pipes.err.push_bytes(chunk.view_of()) }
+                if count == 0 {
+                    pipes.err_open = false
+                } else {
+                    pipes.err.push_bytes(chunk.view_of())
+                    got_data = true
+                }
             }
             .Err(error) => { if !(error.kind is .TimedOut) { pipes.err_open = false } }
         }
     }
-    if !waited { std.sys.Clock.sleep(std.time.millis(1)) }
+    if !waited && !got_data && wait_ns > 0 { std.sys.Clock.sleep(std.time.millis(1)) }
 }
 
 /// Takes the complete lines out of the output, and the last one once the output has ended.

@@ -8,6 +8,8 @@ pub struct PromptInputs {
     pub model: Option<wire.Model> = .None
     /// Replaces the standard opening, tool list, rules and docs.
     pub custom: Option<str> = .None
+    /// Replaces only the opening preamble while keeping tool list and rules.
+    pub preamble: Option<str> = .None
     pub append: str = ""
     pub files: Vec<ContextFile> = []
     pub skills: Vec<Skill> = []
@@ -25,7 +27,7 @@ pub fn prompt_sections(p: PromptInputs) -> Vec<Named> {
     if p.custom is .Some(text) {
         out.push(Named { name: "preamble", text: text.clone() })
     } else {
-        out.push(Named { name: "preamble", text: OPENING })
+        out.push(Named { name: "preamble", text: p.preamble.clone() ?? OPENING })
         add(mut out, "tools", tools_text(p.tools))
         add(mut out, "rules", rules_text(p.tools))
         if p.docs is .Some(dir) { add(mut out, "docs", docs_text(dir)) }

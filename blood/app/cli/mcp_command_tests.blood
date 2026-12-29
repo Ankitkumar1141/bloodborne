@@ -41,7 +41,7 @@ priv fn check_servers(dir: str) needs { std.sys.Fs, std.test.Asserts } fails { s
 }
 
 test "mcp list starts a server with the variables its entry names" {
-    provide { std.sys.Host, wire.Abort.Never, ai.Transport.Curl } {
+    provide { std.sys.Host, wire.Abort.Never, ai.Transport.Curl, std.tasks.PoolTasks } {
         let temp = std.test.TempDir.with_prefix("app-mcp-list")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path()

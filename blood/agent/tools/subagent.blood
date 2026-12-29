@@ -238,7 +238,7 @@ priv fn run_subagent(call: wire.ToolCall, parent: wire.AgentMode, cfg: SubagentC
         max_turns: MAX_SUBAGENT_TURNS,
         prompt: .Some(PromptInputs {
             cwd: cfg.cwd.clone(),
-            custom: .Some(subagent_preamble(args.agent_kind, read_only)),
+            preamble: .Some(subagent_preamble(args.agent_kind, read_only)),
             files: cfg.files.clone(),
             agent_mode: mode,
         }),

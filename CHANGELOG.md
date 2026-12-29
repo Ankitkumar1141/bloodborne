@@ -23,6 +23,10 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - After `Ctrl+C`, the editor says that a second press quits. You have 1.5 seconds for it, instead of half a second.
 - In fullscreen mode, the session is a centered column of at most 120 cells, the title stays at the top, and the `/` and `@` menus open above the editor, which keeps its place.
 - A light passes over the working row and the context line while work is under way, and once over the name of a new session. An idle screen does not move.
+- Cache the Antigravity ACP model catalog on disk (`BLOODBORNE_REFRESH_MODELS=1` refreshes it) and start enabled MCP servers in parallel.
+- Route direct `bgrep`/`bfd`/`bdu`/`bjq`/`bawk` calls, extra `rg`/`grep`/`fd`/`du` flags, and `base32`/`sum`/`strings`/`rev`/`paste`/`nproc`/`whoami`/`id` through native Blood binaries, falling back to `blood-bank` when a Blood CLI binary is missing from `BLOODBORNE_BIN_DIR`.
+- Speed up subprocess pipe reads, `edit` matching and diffing, v3 session listing, and `@` file completion (via `bfd` when installed).
+- Batch `blood_scout` caller queries, fall back to `blood map --outline --json` for private Blood symbols, add `search_literal`/`files_matching`/`tracked_files`/`files_ext` Hunt Mode VM helpers, and report `blood-bank` and `blood` status in `doctor`.
 
 ### Fixed
 
@@ -34,6 +38,8 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 - Tell the parent when a subagent reaches 15 turns with work left to do.
 - Send `DELETE` when closing an MCP session over the native HTTP transport.
 - Send truncated `bash` results to the shell, so the last 2000 lines and the saved full output are kept instead of the first lines.
+- Include `<tools>` and `<rules>` in `explore` and `general` subagent prompts alongside their custom preamble.
+- Check `~/.blood/bin/blood` before `~/.blood/default/bin/blood` when locating the `blood` compiler for `blood_scout`.
 
 ## [0.5.0] - 2026-12-27
 

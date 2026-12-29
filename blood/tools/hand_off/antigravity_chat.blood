@@ -6,7 +6,7 @@ namespace tools
 pub const ANTIGRAVITY_PROVIDER: str = "antigravity"
 
 /// Adds Antigravity's models to a provider, when the `agy` program is installed.
-pub layer tools.Provider.Antigravity(setup: Setup, program: Option<str>): wire.Provider
+pub layer tools.Provider.Antigravity(setup: Setup, program: Option<str>, cache_path: str): wire.Provider
     needs { wire.Provider, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, wire.Abort } {
     let runs: std.sync.Mutex<AcpRuns> = std.sync.Mutex.new(AcpRuns {})
     defer close_acp_runs(move runs)
@@ -21,7 +21,7 @@ pub layer tools.Provider.Antigravity(setup: Setup, program: Option<str>): wire.P
     fn models() -> Vec<wire.Model> {
         let out = wire.Provider.models()
         let .Some(path) = program else { return out }
-        for m in catalog_models(setup, path, catalog) { out.push(m.clone()) }
+        for m in catalog_models(setup, path, cache_path, catalog) { out.push(m.clone()) }
         out
     }
 }
@@ -32,6 +32,9 @@ const ACP_STEP_NS: u64 = 4000000
 const ACP_HANDSHAKE_NS: u64 = 30000000000
 /// How long reading the model catalog may take.
 priv const ACP_CATALOG_NS: u64 = 8000000000
+/// How long a cached Antigravity model catalog stays fresh when the binary has not changed (6 hours).
+priv const ACP_CATALOG_TTL_MS: u64 = 21600000
+priv const ACP_CATALOG_CACHE_VERSION: u64 = 1
 priv const ACP_CONTEXT_WINDOW: u64 = 1048576
 priv const ACP_MAX_TOKENS: u64 = 128000
 priv const ACP_LONGEST_TRANSCRIPT: u64 = 400000
@@ -87,19 +90,123 @@ priv fn acp_fallback_models() -> Vec<wire.Model> {
     out
 }
 
-priv fn catalog_models(setup: Setup, program: str, cache: std.sync.Mutex<Option<Vec<wire.Model>>>) -> Vec<wire.Model>
+priv struct AgyBinaryFingerprint {
+    resolved: str
+    size: u64
+    mtime_ns: i64
+}
+
+priv fn agy_binary_fingerprint(program: str) -> Option<AgyBinaryFingerprint> needs { std.sys.Fs } {
+    let resolved = (try std.sys.Fs.resolve(program)).ok() ?? program.clone()
+    let .Ok(st) = try std.sys.Fs.stat(resolved) else { return .None }
+    .Some(AgyBinaryFingerprint { resolved, size: st.len, mtime_ns: st.modified.ns })
+}
+
+priv fn wants_catalog_refresh(setup: Setup) -> bool {
+    for entry in setup.shell_env {
+        if entry == "BLOODBORNE_REFRESH_MODELS=1" { return true }
+    }
+    false
+}
+
+priv fn read_acp_catalog_cache(
+    cache_path: str, fp: AgyBinaryFingerprint, now_ms: u64,
+) -> Option<Vec<wire.Model>> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(cache_path) else { return .None }
+    let .Ok(root) = try std.json.Value.parse(std.text.from_utf8_lossy(bytes)) else { return .None }
+    if !root.is_object() { return .None }
+    if (num_arg(root, "version") ?? 0.0).to_u64() != ACP_CATALOG_CACHE_VERSION { return .None }
+    if str_arg(root, "program") != fp.resolved { return .None }
+    if (num_arg(root, "size") ?? 0.0).to_u64() != fp.size { return .None }
+    let cached_mtime = match root.get_view("mtimeNs") {
+        .Some(v) => v.as_i64() ?? (v.as_f64() ?? 0.0).to_i64(),
+        .None => return .None,
+    }
+    if cached_mtime != fp.mtime_ns { return .None }
+    let cached_at = (num_arg(root, "cachedAtMs") ?? 0.0).to_u64()
+    if cached_at == 0 || now_ms < cached_at || now_ms - cached_at >= ACP_CATALOG_TTL_MS { return .None }
+    let .Some(list) = root.get_view("models") else { return .None }
+    let .List { items } = list else { return .None }
+    let out: Vec<wire.Model> = []
+    for i in 0u64..items.len() {
+        let item = items[i].clone()
+        if !item.is_object() { continue }
+        let id = str_arg(item, "id")
+        if id.is_empty() { continue }
+        let name = str_arg(item, "name")
+        let levels = str_list_arg(item, "levels")
+        out.push(acp_model(id.clone(), if name.is_empty() { id } else { name }, levels))
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn write_acp_catalog_cache(
+    cache_path: str, fp: AgyBinaryFingerprint, now_ms: u64, models: Vec<wire.Model>,
+) needs { std.sys.Fs, std.sys.Random } {
+    if (try std.path.parent(cache_path)) is .Ok(parent) {
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() { return }
+    }
+    let w = std.json.Writer.new()
+    w.object() { mut w =>
+        w.field_u64("version", ACP_CATALOG_CACHE_VERSION)
+        w.field_str("program", fp.resolved)
+        w.field_u64("size", fp.size)
+        w.field_i64("mtimeNs", fp.mtime_ns)
+        w.field_u64("cachedAtMs", now_ms)
+        w.field_array("models") { mut w =>
+            for m in models {
+                w.object() { mut w =>
+                    w.field_str("id", m.id)
+                    w.field_str("name", m.name)
+                    w.field_array("levels") { mut w =>
+                        for level in m.levels() { w.str(level.name()) }
+                    }
+                }
+            }
+        }
+    }
+    let payload = w.finish()
+    let temp = "$cache_path.${random_hex(6)}.tmp"
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o600u32)
+    let .Ok(fd) = move opened else { return }
+    let wrote = try std.sys.Fs.write_all(fd, payload)
+    std.sys.Fs.close_quiet(move fd)
+    if wrote.is_err() || (try std.sys.Fs.rename(temp, cache_path)).is_err() {
+        std.sys.Fs.remove(temp) ?? ()
+    }
+}
+
+priv fn catalog_models(
+    setup: Setup, program: str, cache_path: str, cache: std.sync.Mutex<Option<Vec<wire.Model>>>,
+) -> Vec<wire.Model>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } {
     let held = std.sync.Mutex.with(cache) { c => c.clone() }
     if held is .Some(list) { return list.clone() }
-    let found = discover_models(setup, program)
+    let found = discover_models(setup, program, cache_path)
     std.sync.Mutex.with(cache) { mut c => c = .Some(found.clone()) }
     found.clone()
 }
 
-priv fn discover_models(setup: Setup, program: str) -> Vec<wire.Model>
+priv fn discover_models(setup: Setup, program: str, cache_path: str) -> Vec<wire.Model>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } {
+    let now_ms = (std.sys.Clock.wall().ns / 1000000).to_u64()
+    let fp: Option<AgyBinaryFingerprint> = if !cache_path.is_empty() { agy_binary_fingerprint(program) } else { .None }
+    if !cache_path.is_empty() && !wants_catalog_refresh(setup) {
+        if fp is .Some(info) {
+            if read_acp_catalog_cache(cache_path, info, now_ms) is .Some(cached) {
+                return cached
+            }
+        }
+    }
     match discover_acp(setup, program) {
-        .Ok(list) => if list.is_empty() { acp_fallback_models() } else { list },
+        .Ok(list) => if list.is_empty() {
+            acp_fallback_models()
+        } else {
+            if !cache_path.is_empty() && fp is .Some(info) {
+                write_acp_catalog_cache(cache_path, info, now_ms, list)
+            }
+            list
+        },
         .Err(_) => acp_fallback_models(),
     }
 }

@@ -9,11 +9,32 @@ pub struct DisplayDiff {
     pub first_changed: Option<u64>
 }
 
+/// Both rendered views of one edit, computed from a single line diff pass.
+pub struct RenderedDiff {
+    pub display: DisplayDiff
+    pub patch: str
+}
+
+/// Computes both the display diff and unified patch in one `diff_lines` pass.
+pub fn render_edit_diff(path: str, old: str, new: str) -> RenderedDiff {
+    let old_bytes = std.bytes.of_str(old)
+    let new_bytes = std.bytes.of_str(new)
+    let edits = diff.diff_lines(old_bytes.view_of(), new_bytes.view_of())
+    RenderedDiff {
+        display: display_diff_from_edits(old, new, edits.view_of()),
+        patch: unified_patch_from_edits(path, old, new, edits.view_of()),
+    }
+}
+
 /// `-12 old`, `+12 new` and ` 12 context` lines, with long unchanged runs shown as `...`.
 pub fn display_diff(old: str, new: str) -> DisplayDiff {
     let old_bytes = std.bytes.of_str(old)
     let new_bytes = std.bytes.of_str(new)
     let edits = diff.diff_lines(old_bytes.view_of(), new_bytes.view_of())
+    display_diff_from_edits(old, new, edits.view_of())
+}
+
+priv fn display_diff_from_edits(old: str, new: str, edits: [diff.Edit]) -> DisplayDiff {
     let old_lines = old.split("\n")
     let new_lines = new.split("\n")
     let most = if old_lines.len() > new_lines.len() { old_lines.len() } else { new_lines.len() }
@@ -49,10 +70,14 @@ pub fn unified_patch(path: str, old: str, new: str) -> str {
     let old_bytes = std.bytes.of_str(old)
     let new_bytes = std.bytes.of_str(new)
     let edits = diff.diff_lines(old_bytes.view_of(), new_bytes.view_of())
+    unified_patch_from_edits(path, old, new, edits.view_of())
+}
+
+priv fn unified_patch_from_edits(path: str, old: str, new: str, edits: [diff.Edit]) -> str {
     let old_lines = lines_with_endings(old)
     let new_lines = lines_with_endings(new)
     let out = "--- $path\n+++ $path\n"
-    for hunk in diff.group_hunks(edits.view_of(), DIFF_CONTEXT) {
+    for hunk in diff.group_hunks(edits, DIFF_CONTEXT) {
         let a = hunk.a_start
         let ac = hunk.a_count
         let b = hunk.b_start

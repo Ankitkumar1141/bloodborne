@@ -116,8 +116,24 @@ priv fn search(pattern: str, path: str) -> str needs { Tools } {
     pi.bgrep("-n", "--", pattern, path)
 }
 
+priv fn search_literal(needle: str, path: str) -> str needs { Tools } {
+    pi.bgrep("-n", "-F", "--", needle, path)
+}
+
+priv fn files_matching(pattern: str, path: str) -> str needs { Tools } {
+    pi.bgrep("-l", "--", pattern, path)
+}
+
 priv fn files(pattern: str, path: str) -> str needs { Tools } {
     pi.bfd("-t", "f", "--", pattern, path)
+}
+
+priv fn tracked_files(pattern: str, path: str) -> str needs { Tools } {
+    pi.bfd("--tracked", "-t", "f", "--", pattern, path)
+}
+
+priv fn files_ext(ext: str, path: str) -> str needs { Tools } {
+    pi.bfd("-t", "f", "-e", ext, "--", "", path)
 }
 
 priv fn disk(path: str) -> str needs { Tools } {

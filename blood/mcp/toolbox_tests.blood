@@ -81,7 +81,7 @@ test "tool selection applies to MCP declarations, search, resources and calls" {
     ]
     let http = std.sync.Shared.new_mutex(BoxHttp { replies })
     defer std.sync.Shared.release_mutex(move http)
-    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, BaseTools } {
+    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.tasks.Tasks.Deterministic, BaseTools } {
         let server = ServerConfig {
             name: "math",
             exposures: Exposures { server: .Direct },
@@ -126,7 +126,7 @@ test "a --tools list with MCP tools brings tool_search for the ones that are not
         ]
         let http = std.sync.Shared.new_mutex(BoxHttp { replies })
         defer std.sync.Shared.release_mutex(move http)
-        provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, BaseTools } {
+        provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.tasks.Tasks.Deterministic, BaseTools } {
             let server = ServerConfig {
                 name: "math",
                 exposures: Exposures { server: exposure },
@@ -166,7 +166,7 @@ test "Toolbox.Mcp exposes tool_search, loads deferred tools, and dispatches call
     ]
     let http = std.sync.Shared.new_mutex(BoxHttp { replies })
     defer std.sync.Shared.release_mutex(move http)
-    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, BaseTools } {
+    provide { BoxTransport(http), BoxNoAbort, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.tasks.Tasks.Deterministic, BaseTools } {
         let cfg = LoadedConfig {
             servers: [ServerConfig {
                 name: "math",
@@ -287,7 +287,7 @@ test "Esc answers the MCP calls that still wait for their turn, without sending 
 
 // What each declared tool of one server may do, after a search if `search`. Its tool `look` claims to only read and `add`
 // claims nothing.
-priv fn declared_access(trust_read_only: bool, exposure: Exposure, search: bool) -> str needs { std.sys.Clock, std.sys.Process } {
+priv fn declared_access(trust_read_only: bool, exposure: Exposure, search: bool) -> str needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let replies: Vec<str> = [
         r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}"#,
         "",
@@ -314,7 +314,7 @@ priv fn declared_access(trust_read_only: bool, exposure: Exposure, search: bool)
 }
 
 test "a server's own word that a tool only reads counts only when the user trusts it" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, std.tasks.Tasks.Deterministic } {
         assert declared_access(false, .Direct, false) == "mcp__s__look:build mcp__s__add:build"
         assert declared_access(true, .Direct, false) == "mcp__s__look:plan mcp__s__add:build"
         // Plan mode offers the search only while it can find a tool that Plan mode keeps.
@@ -334,7 +334,7 @@ test "a server that is started again gets the manager's environment and nothing 
     done"#
     let http = std.sync.Shared.new_mutex(BoxHttp {})
     defer std.sync.Shared.release_mutex(move http)
-    provide { std.sys.Host, BoxTransport(http), BoxNoAbort } {
+    provide { std.sys.Host, BoxTransport(http), BoxNoAbort, std.tasks.PoolTasks } {
         let own: Map<str, str> = Map.new()
         own.insert("OWN", "named")
         let server = ServerConfig { name: "s", transport: .Stdio { command: "/bin/sh", args: ["-c", script], env: own, cwd: "/tmp" } }
@@ -346,5 +346,33 @@ test "a server that is started again gets the manager's environment and nothing 
         let again = run_mcp_tool(mut mgr, wire.ToolCall { id: "c1", name: "mcp__s__look", args: "{}" })
         mgr.close()
         assert !again.is_error && again.content[0] is .Text { text: "kept named []" }
+    }
+}
+
+test "Manager.start connects multiple enabled servers in parallel while preserving order" {
+    let script = r#"sleep 0.25
+while IFS= read -r line; do
+    case "$line" in
+        *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}' ;;
+        *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}}' ;;
+    esac
+done"#
+    let http = std.sync.Shared.new_mutex(BoxHttp {})
+    defer std.sync.Shared.release_mutex(move http)
+    provide { std.sys.Host, BoxTransport(http), BoxNoAbort, std.tasks.PoolTasks } {
+        let s1 = ServerConfig { name: "alpha", transport: .Stdio { command: "/bin/sh", args: ["-c", script.clone()], env: Map.new(), cwd: "/tmp" } }
+        let s2 = ServerConfig { name: "beta", transport: .Stdio { command: "/bin/sh", args: ["-c", script], env: Map.new(), cwd: "/tmp" } }
+        let s3 = ServerConfig { name: "gamma", enabled: false, transport: .Stdio { command: "/bin/false", args: [], env: Map.new(), cwd: "/tmp" } }
+        let started = std.sys.Clock.now()
+        let mgr = Manager.start(LoadedConfig { servers: [s1, s3, s2] }, .None, [], "0.1.0", "/tmp", [("PATH", "/usr/bin:/bin")])
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+        let report = mgr.status_report()
+        mgr.close()
+        assert report.len() == 3
+        assert report[0].name == "alpha" && report[0].connected
+        assert report[1].name == "gamma" && !report[1].enabled && !report[1].connected
+        assert report[2].name == "beta" && report[2].connected
+        // Both 250ms servers ran concurrently, well under the 500ms serial sum.
+        assert elapsed_ms < 450
     }
 }
