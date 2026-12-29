@@ -157,4 +157,8 @@ priv fn read_file(path: str) -> str needs { Tools } {
 priv fn read_lines(path: str, offset: str, limit: str) -> str needs { Tools } {
     pi.read(path, offset, limit)
 }
+
+priv fn scout(symbol: str, path: str) -> str needs { Tools } {
+    pi.blood_scout(symbol, path)
+}
 "#

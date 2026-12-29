@@ -1,7 +1,7 @@
 // The `blood` tool: programs over real files and tools, and what it refuses.
 namespace tools
 
-priv const EVERY_TOOL: [str; 7] = ["read", "bgrep", "bfd", "bdu", "bjq", "bawk", "blood"]
+priv const EVERY_TOOL: [str; 8] = ["read", "bgrep", "bfd", "bdu", "bjq", "bawk", "blood_scout", "blood"]
 
 priv fn everything() -> Vec<str> {
     let names: Vec<str> = []
@@ -61,7 +61,7 @@ test "a program reads files and prints only what it keeps" {
     }
 }
 
-test "a cut read and an image are refused" {
+test "a cut read is clipped and an image is refused" {
     provide { std.sys.Host, wire.Abort.Never } {
         let temp = std.test.TempDir.with_prefix("tools-blood-cut")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -71,9 +71,72 @@ test "a cut read and an image are refused" {
         for _ in 0u64..16 { pixels.push(128) }
         std.sys.Fs.write("$dir/dot.png", image.png_encode(image.Image { w: 2u32, h: 2u32, pixels })?)?
         let setup = setup_in(dir)
-        assert ran(setup, r#"print(read_file("long"))"#, ["read"])
-            == "Truncated Blood read: request a smaller range with read_lines"
+        let cut = ran(setup, r#"print(read_file("long"))"#, ["read"])
+        assert cut.ends_with("[truncated; narrow query or use read_lines]")
+        assert cut.contains("Showing lines 1-2000 of 3001")
         assert ran(setup, r#"print(read_file("dot.png"))"#, ["read"]) == "read returned non-text content"
+    }
+}
+
+test "a Hunt program reading a file over 64 KiB completes with a clipped reply" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-blood-big")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/big", std.text.repeat("x\n", 33000))?
+        let setup = setup_in(dir)
+        let source = r#"let data = read_file("big")
+print(data.len)
+print(" ")
+println(data.contains("[truncated"))
+print(data)"#
+        let result = ran(setup, source, ["read"])
+        assert result.contains(" true\n")
+        assert result.ends_with("[truncated; narrow query or use read_lines]")
+        assert !result.contains("blood trap")
+    }
+}
+
+test "scout runs through blood_scout and is refused without it" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-blood-scout")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/a.ts", "sym\n")?
+        put("$dir/bgrep", "#!/bin/sh\necho 'a.ts:1:sym'\n")?
+        put("$dir/bfd", "#!/bin/sh\necho 'a.ts'\n")?
+        chmod("755", "$dir/bgrep")?
+        chmod("755", "$dir/bfd")?
+        let setup = setup_in(dir)
+        setup.bin_dir = dir.clone()
+        let source = r#"print(scout("sym", "."))"#
+        assert ran(setup, source, ["bgrep", "bfd"]) == "Blood capability denied: blood_scout"
+        let found = ran(setup, source, ["bgrep", "bfd", "blood_scout"])
+        assert found.contains("Sample:")
+        assert found.contains("sym")
+    }
+}
+
+test "a truncated CLI tool reply is clipped and the program continues" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-blood-cli-cut")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/bgrep", r#"#!/bin/sh
+i=0
+while [ $i -lt 3000 ]; do echo line$i; i=$((i+1)); done
+"#)?
+        chmod("755", "$dir/bgrep")?
+        let setup = setup_in(dir)
+        setup.bin_dir = dir.clone()
+        let source = r#"let out = search("x", ".")
+print(out.contains("[truncated; narrow query]"))
+print("\n")
+print(out)"#
+        let result = ran(setup, source, ["bgrep"])
+        assert result.starts_with("true\n")
+        assert result.ends_with("[truncated; narrow query]")
+        assert !result.contains("blood trap")
     }
 }
 
@@ -134,6 +197,28 @@ test "compile errors, traps, size, time and abort are reported" {
     provide { std.sys.Host, Stopped } {
         let stopped = run_program(setup_in("/tmp"), request("fn main() {}", []), everything(), 60)
         assert stopped == "Operation aborted"
+    }
+}
+
+test "a failing CLI tool with oversized output is refused as an error" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-blood-cli-fail")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/bgrep", r#"#!/bin/sh
+i=0
+while [ $i -lt 2000 ]; do
+  echo 0123456789012345678901234567890123456789
+  i=$((i+1))
+done
+exit 2
+"#)?
+        chmod("755", "$dir/bgrep")?
+        let setup = setup_in(dir)
+        setup.bin_dir = dir.clone()
+        let result = ran(setup, r#"print(search("x", "."))"#, ["bgrep"])
+        assert result.starts_with("bgrep: 0123456789")
+        assert !result.contains("[truncated; narrow query]")
     }
 }
 

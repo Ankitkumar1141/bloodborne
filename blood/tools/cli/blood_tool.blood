@@ -3,12 +3,14 @@ namespace tools
 
 pub const BLOOD_DESCRIPTION: str = "Bounded Blood VM. Allow only tools used. Local: line_count(text)."
 
-pub const BLOOD_SCHEMA: str = r#"{"type":"object","required":["source","allow"],"properties":{"source":{"type":"string","maxLength":65536,"description":"Begin with fn main() needs { Tools, Output } followed by a body in braces."},"allow":{"type":"array","items":{"type":"string","enum":["bgrep","bfd","bdu","bjq","bawk","read"]},"maxItems":6,"uniqueItems":true}}}"#
+pub const BLOOD_SCHEMA: str = r#"{"type":"object","required":["source","allow"],"properties":{"source":{"type":"string","maxLength":65536,"description":"Begin with fn main() needs { Tools, Output } followed by a body in braces."},"allow":{"type":"array","items":{"type":"string","enum":["bgrep","bfd","bdu","bjq","bawk","read","blood_scout"]},"maxItems":7,"uniqueItems":true}}}"#
 
 /// The longest one program may run, tool calls included.
 priv const PROGRAM_SECONDS: u64 = 60
 priv const SECOND_NS: u64 = 1000000000
 priv const TIMED_OUT: str = "The operation was aborted due to timeout"
+priv const READ_TRUNCATED: str = "\n[truncated; narrow query or use read_lines]"
+priv const TOOL_TRUNCATED: str = "\n[truncated; narrow query]"
 
 /// The description offered to the model: the helpers for the tools it can call.
 pub fn blood_description(callable: Vec<str>) -> str {
@@ -31,6 +33,7 @@ pub fn blood_description(callable: Vec<str>) -> str {
                 lines.push("json(text,filter)")
             }
             "read" => lines.push(r#"read: read_file(path) or read_lines(path,"1","20") (1-based offset, line count)"#),
+            "blood_scout" => lines.push("blood_scout: scout(symbol,path)"),
             _ => {}
         }
     }
@@ -57,6 +60,9 @@ priv fn authorize_host_call(mut gate: HostGate, request: vm.ToolRequest) fails {
     if !gate.allow.contains(request.tool) { fail Refusal { message: "Blood capability denied: ${request.tool}" } }
     if !gate.callable.contains(request.tool) { fail Refusal { message: "Blood tool not callable: ${request.tool}" } }
     if request.tool == "read" && request.piped { fail Refusal { message: "read does not accept stdin" } }
+    if request.tool == "blood_scout" && (request.piped || request.arguments.len() != 2) {
+        fail Refusal { message: "Invalid Blood blood_scout request" }
+    }
     let bytes: u64 = 0
     for arg in request.arguments { bytes += arg.len() }
     if bytes > vm.MAX_TOOL_BYTES { fail Refusal { message: "Blood tool arguments exceed 64 KiB" } }
@@ -67,6 +73,13 @@ priv fn authorize_host_call(mut gate: HostGate, request: vm.ToolRequest) fails {
 priv fn record_host_reply(mut gate: HostGate, reply: str) fails { Refusal } {
     if reply.len() > vm.MAX_TOOL_BYTES { fail Refusal { message: "Blood tool output exceeds 64 KiB" } }
     gate.reply_bytes += reply.len()
+}
+
+/// `text` plus `marker`, kept within one host reply.
+priv fn clip_reply(text: str, marker: str) -> str {
+    let room = vm.MAX_TOOL_BYTES - marker.len()
+    let kept = first_chars(text, room)
+    "$kept$marker"
 }
 
 /// `blood_tool` with its own time limit.
@@ -130,8 +143,14 @@ priv fn answer_call(setup: Setup, mut gate: HostGate, move request: vm.ToolReque
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     authorize_host_call(mut gate, request)?
     let vm.ToolRequest { tool, piped, arguments } = request
+    let now = std.sys.Clock.now()
+    let left = if now < deadline { deadline - now } else { 0 }
+    let whole = (left + SECOND_NS - 1) / SECOND_NS
+    let seconds = if whole < NESTED_SECONDS { whole } else { NESTED_SECONDS }
     let reply = if tool == "read" {
         program_read(setup, gate.callable, arguments)?
+    } else if tool == "blood_scout" {
+        program_scout(setup, gate.callable, arguments, seconds)?
     } else {
         let input = ""
         let rest: Vec<str> = []
@@ -144,23 +163,66 @@ priv fn answer_call(setup: Setup, mut gate: HostGate, move request: vm.ToolReque
                 rest.push(argument.clone())
             }
         }
-        let left = deadline - std.sys.Clock.now()
-        let whole = (left + SECOND_NS - 1) / SECOND_NS
-        let seconds = if whole < NESTED_SECONDS { whole } else { NESTED_SECONDS }
-        nested_within(setup, gate.callable, tool, rest, input, seconds)?
+        program_cli(setup, gate.callable, tool, rest, input, seconds)?
     }
     record_host_reply(mut gate, reply)?
     reply
 }
 
-/// `read` for a program: the text alone, whole. A cut or non-text result is a failure.
+/// One CLI tool for a program: cut output is clipped with a note instead of refusing the run.
+priv fn program_cli(
+    setup: Setup, callable: Vec<str>, tool: str, args: Vec<str>, stdin: str, seconds: u64,
+) -> str needs { std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    if !callable.contains(tool) { fail Refusal { message: "Blood tool not callable: $tool" } }
+    let result = run_blood_cli(setup, tool, args, stdin, seconds)?
+    if is_no_match(tool, result) { return "" }
+    if result.is_error {
+        let head = first_chars(result.output, 512)
+        fail Refusal { message: "$tool: $head" }
+    }
+    if result.truncated || result.output.len > vm.MAX_TOOL_BYTES {
+        return clip_reply(result.output.clone(), TOOL_TRUNCATED)
+    }
+    result.output.clone()
+}
+
+/// `blood_scout` for a program, with the report clipped when it is too large.
+priv fn program_scout(setup: Setup, callable: Vec<str>, arguments: Vec<str>, seconds: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
+    check_abort()?
+    if arguments.len() != 2 || arguments[0] == "" || arguments[1] == "" {
+        fail Refusal { message: "Invalid Blood blood_scout request" }
+    }
+    if !callable.contains("blood_scout") { fail Refusal { message: "Blood tool not callable: blood_scout" } }
+    if !scout_callable(callable) {
+        let missing = if !callable.contains("bgrep") { "bgrep" } else { "bfd" }
+        fail Refusal { message: "Blood tool not callable: $missing" }
+    }
+    let w = std.json.Writer.new()
+    w.object() { mut w =>
+        w.field_str("symbol", arguments[0])
+        w.field_str("path", arguments[1])
+    }
+    let args = decode_args("blood_scout", SCOUT_SCHEMA, w.finish())?
+    let outcome = scout_within(setup, args, callable, seconds)?
+    let text = ""
+    for block in outcome.content {
+        match block {
+            .Text { text: part, .. } => text.push(part),
+            _ => { fail Refusal { message: "blood_scout returned non-text content" } }
+        }
+    }
+    if text.len > vm.MAX_TOOL_BYTES { return clip_reply(text, TOOL_TRUNCATED) }
+    text
+}
+
+/// `read` for a program: the text alone, soft-cut on a line limit or reply size.
 priv fn program_read(setup: Setup, callable: Vec<str>, arguments: Vec<str>) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     check_abort()?
     if arguments.len() < 1 || arguments.len() > 3 || arguments[0] == "" {
         fail Refusal { message: "Invalid Blood read request" }
     }
-    if !callable.contains("read") { fail Refusal { message: "Blood tool not callable: read" } }
     let offset: Option<u64> = .None
     let limit: Option<u64> = .None
     if arguments.len() >= 2 { offset = .Some(positive(arguments[1], "offset")?) }
@@ -173,16 +235,19 @@ priv fn program_read(setup: Setup, callable: Vec<str>, arguments: Vec<str>) -> s
     }
     let args = decode_args("read", READ_SCHEMA, w.finish())?
     let (outcome, range) = read_with_range(setup, args) { _path, _bytes => () }?
-    if outcome.details != "null" {
-        fail Refusal { message: "Truncated Blood read: request a smaller range with read_lines" }
+    let truncated = outcome.details != "null"
+    if range is .Some(lines) {
+        return lines.clone()
     }
-    if range is .Some(lines) { return lines.clone() }
     let text = ""
     for block in outcome.content {
         match block {
             .Text { text: part, .. } => text.push(part),
             _ => { fail Refusal { message: "read returned non-text content" } }
         }
+    }
+    if truncated {
+        return clip_reply(text, READ_TRUNCATED)
     }
     text
 }

@@ -2,7 +2,7 @@
 namespace vm
 
 /// The tool names a program can call, in the order `Op.Tool` numbers them.
-pub const PI_TOOLS: [str; 6] = ["bgrep", "bfd", "bdu", "bjq", "bawk", "read"]
+pub const PI_TOOLS: [str; 7] = ["bgrep", "bfd", "bdu", "bjq", "bawk", "read", "blood_scout"]
 
 @derive(Copy, Eq)
 pub enum Bin {

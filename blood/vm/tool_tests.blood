@@ -107,6 +107,10 @@ test "tool calls are typed and restricted" {
         ("pi.pipe_bjq()", "text to pipe"),
         ("pi.bgrep(1)", "expected Str"),
         ("pi.bgrep(true)", "expected Str"),
+        ("pi.pipe_blood_scout(\"a\", \".\")", "blood_scout expects symbol and path"),
+        ("pi.blood_scout(\"a\")", "blood_scout takes symbol and path"),
+        ("pi.blood_scout(\"a\", \".\", \"x\")", "blood_scout takes symbol and path"),
+        ("pi.blood_scout(1, \".\")", "expected Str"),
     ]
     for case in cases {
         let (expression, reason) = case.clone()
@@ -128,6 +132,13 @@ test "the read helpers ask for read and are refused without it" {
     assert conversation(source, ["bgrep"], []) == ["Blood capability denied: read"]
     assert conversation(source, ["read"], ["line1\n", "line2\n"])
         == ["read|false|a.txt", "read|false|a.txt|2|3", "line1\nline2\n"]
+}
+
+test "scout asks for blood_scout and is refused without it" {
+    let source = program("print(scout(\"sym\", \".\"))")
+    assert conversation(source, ["bgrep"], []) == ["Blood capability denied: blood_scout"]
+    assert conversation(source, ["blood_scout"], ["found"])
+        == ["blood_scout|false|sym|.", "found"]
 }
 
 test "a denied tool anywhere reachable refuses the program before any call" {

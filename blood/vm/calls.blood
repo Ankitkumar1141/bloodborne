@@ -185,6 +185,9 @@ pub fn tool_call(mut cc: Compiler, t: Token, depth: u64) -> Ty fails { Rejected 
     if piped && (requested == "bfd" || requested == "bdu" || requested == "read") {
         fail refuse_at(method_name, "this tool expects a filesystem path, not piped input")
     }
+    if piped && requested == "blood_scout" {
+        fail refuse_at(method_name, "blood_scout expects symbol and path, not piped input")
+    }
     cc.c.want("(")?
     let argc: u64 = 0
     while !cc.c.eat(")") {
@@ -195,6 +198,9 @@ pub fn tool_call(mut cc: Compiler, t: Token, depth: u64) -> Ty fails { Rejected 
             cc.c.want(")")?
             break
         }
+    }
+    if requested == "blood_scout" && argc != 2 {
+        fail refuse_at(method_name, "blood_scout takes symbol and path")
     }
     if argc == 0 && piped { fail refuse_at(method_name, "expected text to pipe") }
     cc.emit(t.line, .Tool { tool, piped, argc })
