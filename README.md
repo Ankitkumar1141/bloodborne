@@ -4,37 +4,63 @@
   <img alt="Bloodborne" src="art/mascot/bloodborne-banner.png" width="100%">
 </p>
 
-Bloodborne is an independent, MIT-licensed terminal coding agent written in [Blood](https://blood-lang.org/), ported from [Pi](https://pi.dev) v1.9.1 (not affiliated with or endorsed by Earendil Inc. or Google). It is one binary of about 9 to 10 MB with no Node at run time, and uses `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) for shared profile and session compatibility.
+Bloodborne is an independent, MIT-licensed terminal coding agent written in [Blood](https://blood-lang.org/), ported from [Pi](https://pi.dev) v1.9.1 (not affiliated with or endorsed by Earendil Inc. or Google). It ships as a single 9.1 MB native binary with zero Node runtime and uses `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) for shared profile and session compatibility.
 
-See the [changelog](CHANGELOG.md) for each release and [`blood/README.md`](blood/README.md) for all details.
+<p align="center">
+  <img alt="Bloodborne real CLI output and cold startup benchmark against stock Pi" src="art/demo/bloodborne-terminal.png" width="100%">
+</p>
+
+## Cold Startup & Memory vs Stock Pi
+
+Measured with Bloodborne `0.5.0` (`HEAD bc1b0663a`, `9.1 MB` / `9,486,024` bytes, zero Node runtime) against stock Pi `1.12.0` on Linux ARM64 (Apple M5), 15 runs each, empty offline profile, with true child peak RSS measured via `wait4`. This measures cold startup only, not model latency, tool speed, or long sessions.
+
+| Task | `bloodborne` median (p95) | `bloodborne` peak RAM | `pi` median (p95) | `pi` peak RAM | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `--version` | 0.20 ms (0.25 ms) | 3.0 MB | 114.87 ms (140.49 ms) | 111.1 MB | **574x faster, 37x less RAM** |
+| `--help` | 0.50 ms (0.65 ms) | 3.5 MB | 126.64 ms (141.34 ms) | 117.1 MB | **253x faster, 33x less RAM** |
+| `--list-models` | 5.27 ms (8.15 ms) | 12.0 MB | 126.23 ms (144.64 ms) | 117.4 MB | **24.0x faster, 9.8x less RAM** |
+
+See the [changelog](CHANGELOG.md) for release notes, the earlier [v0.2.0 report](https://github.com/sxnzs/bloodborne/blob/v0.2.0/artifacts/verify/native-blood-benchmark.md), and [`blood/README.md`](blood/README.md) for implementation details.
 
 ## Quickstart
 
-Download the [latest release](https://github.com/sxnzs/bloodborne/releases/latest) for Linux:
+Install the [latest release](https://github.com/sxnzs/bloodborne/releases/latest) and verify its SHA-256 checksum with [`scripts/install.sh`](scripts/install.sh):
 
 ```bash
-case "$(uname -m)" in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; esac
+curl -fsSL https://raw.githubusercontent.com/sxnzs/bloodborne/main/scripts/install.sh | bash
+bloodborne doctor
+```
+
+Pass `--dry-run` to preview the resolved platform and URLs, `--version <tag>` to pin a release, or set `BLOODBORNE_INSTALL_DIR` to change the destination (default: `~/.local/bin`, which must be on your `PATH`). Prebuilt Linux `x64` and `arm64` archives are published on releases; macOS `arm64` builds are supported in CI and from source (the installer reports clearly if a macOS asset is not published on the requested release).
+
+<details>
+<summary>Manual download and checksum verification (Linux)</summary>
+
+```bash
+case "$(uname -m)" in x86_64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; esac
 base=https://github.com/sxnzs/bloodborne/releases/latest/download
 curl -fLO "$base/bloodborne-linux-$arch.tar.gz" -fLO "$base/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf "bloodborne-linux-$arch.tar.gz"
-install -Dm755 bloodborne-*-linux-$arch/bloodborne ~/.local/bin/bloodborne
+mkdir -p ~/.local/bin
+install -m 755 bloodborne-*-linux-$arch/bloodborne ~/.local/bin/bloodborne
 bloodborne doctor
 ```
 
-`~/.local/bin` must be on your `PATH`. Bloodborne needs:
+</details>
 
-- glibc 2.36 or newer, such as Debian 12, Ubuntu 24.04 or Fedora 37
-- On x64, a CPU with AVX2. On ARM64, one like Raspberry Pi 5 or AWS Graviton2, or newer
-- `/usr/bin/curl` for HTTPS
-- For the search tools: `bgrep`, `bfd`, `bdu`, `bjq` and `bawk` from [Blood's apps](https://github.com/anomalyco/blood/tree/dev/apps), in `~/.local/bin` or `BLOODBORNE_BIN_DIR`
-- For the opt-in screenshot and keyboard tools: Hyprland's `hyprctl`, with `grim` or `wtype`
+Runtime requirements summary:
 
-See [the full list](blood/README.md#what-the-binary-needs-at-run-time).
+- glibc 2.36 or newer on Linux (Debian 12, Ubuntu 24.04, Fedora 37 or newer), with AVX2 on x64 or ARMv8.2+ (Raspberry Pi 5, AWS Graviton2, or newer) on ARM64
+- `/usr/bin/curl` for HTTPS (see `BLOODBORNE_TRANSPORT=native` in [`blood/README.md`](blood/README.md#what-the-binary-needs-at-run-time))
+- Optional search tools: `bgrep`, `bfd`, `bdu`, `bjq` and `bawk` from [Blood's apps](https://github.com/anomalyco/blood/tree/dev/apps), in `~/.local/bin` or `BLOODBORNE_BIN_DIR`
+- Optional desktop tools on Hyprland: `hyprctl`, with `grim` or `wtype`
+
+See [the full runtime requirements table](blood/README.md#what-the-binary-needs-at-run-time).
 
 ### Build from source
 
-You need the [Blood toolchain](https://blood-lang.org/) v0.0.24, Clang 16 or newer, and `lld`. macOS is untested.
+You need the [Blood toolchain](https://blood-lang.org/) v0.0.24, Clang 16 or newer, and `lld`. macOS `arm64` builds are supported in CI and from source (published release assets on `v0.5.0` are Linux `x64` and `arm64`).
 
 ```bash
 git clone https://github.com/sxnzs/bloodborne.git
@@ -86,24 +112,14 @@ Unlike Pi:
 - HTTPS goes through `curl`, because Blood documents its own TLS as unaudited.
 - TypeScript extensions do not run.
 
-## Cold Startup vs Stock Pi
-
-Measured with Bloodborne v0.1.0 and stock Pi 1.11.0 on Linux ARM64 (Apple M5), 10 runs, with an empty offline profile. It covers startup only, not model latency, tool speed or long sessions. See the [full report](https://github.com/sxnzs/bloodborne/blob/v0.2.0/artifacts/verify/native-blood-benchmark.md).
-
-| Task | `bloodborne` median (p95) | `pi` median (p95) | Speedup |
-| --- | ---: | ---: | ---: |
-| `--version` | 0.61 ms (0.80 ms) | 122.26 ms (154.01 ms) | 200.4x |
-| `--help` | 0.64 ms (2.08 ms) | 145.45 ms (176.75 ms) | 227.3x |
-| `--list-models` | 21.90 ms (27.25 ms) | 147.29 ms (164.33 ms) | 6.7x |
-
 ## Repository Layout
 
 | Path | Holds |
 | --- | --- |
 | [`blood/`](blood/README.md) | The program, in 11 Blood packages |
-| [`art/`](art/README.md) | Lantern Hunter mascot, icons and banners |
+| [`art/`](art/README.md) | Lantern Hunter mascot, icons, banners, and `art/demo/` terminal preview |
 | [`site/`](site/README.md) | The project website |
-| `scripts/` | `verify-native.sh`, the check CI runs, and `build-blood-release.sh`, which packages a release |
+| `scripts/` | `install.sh` (release installer), `verify-native.sh` (CI check), and `build-blood-release.sh` (release packaging) |
 
 Pi's TypeScript packages and the earlier TypeScript fork are at tag [`v0.2.0`](https://github.com/sxnzs/bloodborne/tree/v0.2.0).
 
