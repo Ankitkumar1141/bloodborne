@@ -157,3 +157,61 @@ test "run_doctor reports healthy and failing states through captured stdio" {
         assert out.contains("[missing] HTTPS transport:") && out.contains("[warn] settings:")
     }
 }
+
+// #14
+test "settings checks warn on wrong known values and stay ok on other files" {
+    let clean = settings_checks(agent.settings_from("{}", "{}"), [])
+    assert clean.len() == 1 && clean[0].state == .Ok && clean[0].text == "settings: read without problems"
+    assert report_text(clean) == "[ok] settings: read without problems"
+    let top = settings_checks(agent.settings_from(r#"{"steeringMode":"al"}"#, "{}"), [])
+    assert top.len() == 1 && top[0].state == .Warn && !top[0].required
+    assert top[0].text == "settings: steeringMode must be one of all, one-at-a-time"
+    assert exit_code(top) == 0
+    let group = settings_checks(agent.settings_from(r#"{"retry":{"maxRetries":-1}}"#, "{}"), [])
+    assert group.len() == 1 && group[0].state == .Warn
+    assert group[0].text == "settings: retry.maxRetries must be a number of at least 0"
+    let ignored = settings_checks(agent.settings_from(r#"{"unknown":1,"steeringMode":null,"retry":{"other":2,"enabled":null}}"#, "{}"), [])
+    assert ignored.len() == 1 && ignored[0].state == .Ok
+    let both = settings_checks(agent.settings_from(r#"{"steeringMode":"al"}"#, r#"{"followUpMode":"nein"}"#), [])
+    assert both.len() == 2
+    assert both[0].text == "settings: steeringMode must be one of all, one-at-a-time"
+    assert both[1].text == "settings: followUpMode must be one of all, one-at-a-time"
+    let notices = settings_checks(agent.settings_from("{}", "{}"), ["Could not load settings from /x: not a JSON object"])
+    assert notices.len() == 1 && notices[0].state == .Warn
+    assert notices[0].text == "settings: Could not load settings from /x: not a JSON object"
+}
+
+// #14
+test "run_doctor warns on wrong settings values without failing" {
+    let place = Place { cwd: "/w", home: "/h", agent_dir: "/a" }
+    let ok_env = std.sys.EnvMap.from([("BLOODBORNE_TRANSPORT", "native"), ("PATH", "/usr/bin")])?
+    provide {
+        std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Fixed(ok_env),
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        put("/bin/bash", "")?
+        put("/a/settings.json", "{\"steeringMode\":\"al\"}")?
+        let code = run_doctor(parse_args(["doctor"]), place)
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert code == 0 && err == ""
+        assert out.contains("[warn] settings: steeringMode must be one of all, one-at-a-time")
+    }
+    let ok_env = std.sys.EnvMap.from([("BLOODBORNE_TRANSPORT", "native"), ("PATH", "/usr/bin")])?
+    provide {
+        std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Fixed(ok_env),
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/w/.pi")?
+        put("/bin/bash", "")?
+        put("/a/settings.json", "{}")?
+        put("/w/.pi/settings.json", "{\"followUpMode\":\"nein\"}")?
+        let code = run_doctor(parse_args(["doctor", "--approve"]), place)
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert code == 0 && err == ""
+        assert out.contains("[warn] settings: followUpMode must be one of all, one-at-a-time")
+    }
+}

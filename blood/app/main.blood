@@ -150,7 +150,7 @@ priv fn run_list_models(a: Args, place: Place) -> u8
         }
     }
     let lines = model_lines(models, a.model_search)
-    if lines.is_empty() { say("$NO_MODELS\n") } else {
+    if lines.is_empty() { say("${no_models_message(models.len(), a.model_search)}\n") } else {
         let ink = ink_for(1)
         say("${std.text.join(if ink.on { model_page(lines, ink) } else { lines }, "\n")}\n")
     }
@@ -301,8 +301,9 @@ priv fn talk(a: Args, place: Place, move run: Begun, all: Vec<wire.Model>, mcp_s
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } fails { Refused } {
     if a.list_models {
-        let lines = model_lines(wire.Provider.models(), a.model_search)
-        if lines.is_empty() { say("$NO_MODELS\n") } else {
+        let models = wire.Provider.models()
+        let lines = model_lines(models, a.model_search)
+        if lines.is_empty() { say("${no_models_message(models.len(), a.model_search)}\n") } else {
             let ink = ink_for(1)
             say("${std.text.join(if ink.on { model_page(lines, ink) } else { lines }, "\n")}\n")
         }

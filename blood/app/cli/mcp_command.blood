@@ -162,6 +162,8 @@ priv fn mcp_add(args: Vec<str>, place: Place) -> u8 needs { std.sys.Env, std.sys
     if !mcp.valid_server_name(name) { return mcp_err("Invalid MCP server name \"$name\"") }
     if url.is_empty() && cmd.is_empty() { return mcp_err("Provide --url <url> or -- <command> [args...]") }
     if !url.is_empty() && !cmd.is_empty() { return mcp_err("Use either --url or -- <command>, not both") }
+    if !url.is_empty() && !envs.is_empty() { return mcp_err("--env is only for local command servers; use --header with --url") }
+    if !cmd.is_empty() && !headers.is_empty() { return mcp_err("--header is only for --url servers; use --env with -- <command>") }
     let w = std.json.Writer.new()
     w.begin_object()
     if !url.is_empty() {

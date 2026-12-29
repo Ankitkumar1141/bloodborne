@@ -12,6 +12,22 @@ pub fn model_lines(models: Vec<wire.Model>, search: str) -> Vec<str> {
     out
 }
 
+/// The message when `model_lines` finds nothing: no models at all, or none matching the search.
+pub fn no_models_message(total: u64, search: str) -> str {
+    if total == 0 || search.is_empty() { return NO_MODELS }
+    let shown = clean_search(search)
+    "No model matches \"$shown\". Run --list-models without a search to see all $total."
+}
+
+priv fn clean_search(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push_byte(if b < 32 || b == 127 { ' ' } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
 /// The same lines for a person: a block for each provider, and the names in a column of their own,
 /// quieter than what `--model` takes.
 pub fn model_page(lines: Vec<str>, ink: Ink) -> Vec<str> {

@@ -96,6 +96,29 @@ pub fn setting_problem(key: str, v: std.json.Value) -> Option<str> {
     if accepts(rule, v) { .None } else { .Some("$key must be ${wanted(rule)}") }
 }
 
+/// What is wrong with a settings file's known values. Unknown names and null are left to Pi.
+pub fn settings_problems(raw: str) -> Vec<str> {
+    let root = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return [] }
+    if !root.is_object() { return [] }
+    let out: Vec<str> = []
+    collect_problems("", root, mut out)
+    out
+}
+
+priv fn collect_problems(prefix: str, obj: std.json.Value, mut out: Vec<str>) {
+    for name in field_names(obj) {
+        let key = if prefix.is_empty() { name.clone() } else { "$prefix.$name" }
+        let .Some(rule) = rule_for(key) else { continue }
+        let .Some(value) = obj.get_view(name) else { continue }
+        if value.is_null() { continue }
+        if rule is .Group {
+            if !value.is_object() { out.push("$key must be an object") } else { collect_problems(key, value, mut out) }
+        } else if !accepts(rule, value) {
+            out.push("$key must be ${wanted(rule)}")
+        }
+    }
+}
+
 priv fn accepts(rule: Rule, v: std.json.Value) -> bool {
     match rule {
         .Text => v.is_str(),

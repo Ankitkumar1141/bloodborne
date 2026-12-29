@@ -36,8 +36,7 @@ pub fn run_doctor(a: Args, place: Place) -> u8
     checks.push(shell_check(setup))
     checks.push(gh_check())
     checks.push(agent_dir)
-    if notices.is_empty() { checks.push(Check { state: .Ok, text: "settings: read without problems" }) }
-    for text in notices { checks.push(Check { state: .Warn, text: "settings: $text" }) }
+    for c in settings_checks(settings, notices) { checks.push(c.clone()) }
     let (model_list, config) = model_checks(a, place, setup, settings)
     for c in model_list { checks.push(c.clone()) }
     checks.push(hand_off_check())
@@ -94,6 +93,16 @@ priv fn check_parts(text: str) -> (str, str) {
 pub fn exit_code(checks: Vec<Check>) -> u8 {
     for c in checks { if c.required && c.state == .Missing { return 1 } }
     0
+}
+
+/// What the settings files say: a warning for each notice or wrong known value, else one ok line.
+pub fn settings_checks(settings: agent.Settings, notices: Vec<str>) -> Vec<Check> {
+    let out: Vec<Check> = []
+    for text in notices { out.push(Check { state: .Warn, text: "settings: $text" }) }
+    for text in agent.settings_problems(settings.global) { out.push(Check { state: .Warn, text: "settings: $text" }) }
+    for text in agent.settings_problems(settings.project) { out.push(Check { state: .Warn, text: "settings: $text" }) }
+    if out.is_empty() { out.push(Check { state: .Ok, text: "settings: read without problems" }) }
+    out
 }
 
 /// What carries HTTPS: curl, unless the environment opts in to Blood's own TLS.

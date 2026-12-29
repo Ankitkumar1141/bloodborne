@@ -388,7 +388,10 @@ priv fn SessionScreen.footer(s: SessionScreen, keys: Keybindings, width: u64, ai
 priv fn SessionScreen.empty_message(s: SessionScreen, keys: Keybindings) -> str {
     let named = keys.label("app.session.toggleNamedFilter")
     let tab = keys.label("tui.input.tab")
-    if !s.query.text.trim().is_empty() { return "No matching sessions" }
+    if !s.query.text.trim().is_empty() {
+        if is_invalid_session_query(s.query.text) { return "Not a valid pattern" }
+        return "No matching sessions"
+    }
     if s.named_only {
         return if s.all_dirs {
             "No named sessions found. Press $named to show all."

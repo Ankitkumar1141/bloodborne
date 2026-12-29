@@ -83,9 +83,16 @@ pub fn SettingsScreen.paste(mut s: SettingsScreen, text: str) {
     s.refresh()
 }
 
-/// Updates the screen when merged settings arrive.
+/// Handles settings updates from the core. False closes the screen.
 pub fn SettingsScreen.event(mut s: SettingsScreen, event: wire.Event) -> bool {
-    if event is .Settings { .. } { s.loading = false }
+    match event {
+        .Settings { .. } => { s.loading = false }
+        .Notice { is_error, .. } => {
+            // The core's answer to a request it cannot serve.
+            if is_error && s.loading { return false }
+        }
+        _ => {}
+    }
     true
 }
 

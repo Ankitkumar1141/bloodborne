@@ -82,3 +82,23 @@ test "trust is saved beside other folders and read back for folders below" {
         assert (try save_trust("/a/trust.json", "/w", true)).is_err()
     }
 }
+
+// #14
+test "settings problems report wrong known values and leave unknown and null alone" {
+    let top = settings_problems(r#"{"steeringMode":"al"}"#)
+    assert top.len() == 1 && top[0] == "steeringMode must be one of all, one-at-a-time"
+    let group = settings_problems(r#"{"retry":{"enabled":"yes","maxRetries":-1,"provider":{"timeoutMs":"soon"}}}"#)
+    assert group.len() == 3
+    assert group[0] == "retry.enabled must be true or false"
+    assert group[1] == "retry.maxRetries must be a number of at least 0"
+    assert group[2] == "retry.provider.timeoutMs must be a number of at least 0"
+    let bad_group = settings_problems(r#"{"retry":"yes"}"#)
+    assert bad_group.len() == 1 && bad_group[0] == "retry must be an object"
+    let bad_nested = settings_problems(r#"{"retry":{"provider":1}}"#)
+    assert bad_nested.len() == 1 && bad_nested[0] == "retry.provider must be an object"
+    let ignored = settings_problems(r#"{"whatever":1,"theme":"dark","steeringMode":null,"retry":{"later":1,"enabled":true,"maxRetries":null},"subagents":{"exploreModel":null}}"#)
+    assert ignored.is_empty()
+    assert settings_problems("{}").is_empty()
+    assert settings_problems("{oops").is_empty()
+    assert settings_problems("[1]").is_empty()
+}

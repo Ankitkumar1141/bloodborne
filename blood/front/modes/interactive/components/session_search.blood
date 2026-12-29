@@ -9,6 +9,8 @@ priv enum Token {
 priv enum SessionQuery {
     Tokens(Vec<Token>)
     Pattern(regex.PcreMatcher)
+    /// A `re:` with no pattern matches nothing and is not reported as invalid.
+    EmptyPattern
     /// A `re:` pattern that does not compile matches nothing.
     Invalid
 }
@@ -64,7 +66,7 @@ priv fn squeeze(text: str) -> str {
 priv fn parse_query(query: str) -> SessionQuery {
     if query.starts_with("re:") {
         let pattern = query[3..].trim()
-        if pattern.is_empty() { return .Invalid }
+        if pattern.is_empty() { return .EmptyPattern }
         let options = regex.PcreOptions { case_insensitive: true, need_captures: false }
         if (try regex.compile_pcre_with(pattern, options)).ok() is .Some(compiled) { return .Pattern(compiled.clone()) }
         return .Invalid
@@ -88,9 +90,15 @@ priv fn parse_query(query: str) -> SessionQuery {
     .Tokens(tokens)
 }
 
+/// Whether the query is a `re:` pattern that failed to compile.
+pub fn is_invalid_session_query(query: str) -> bool {
+    parse_query(query.trim()) is .Invalid
+}
+
 priv fn match_score(query: SessionQuery, session: wire.SessionInfo, words: SessionWords, mut matcher: fuzzy.Matcher) -> Option<i64> {
     match query {
         .Invalid => .None,
+        .EmptyPattern => .None,
         .Pattern(compiled) => pattern_score(compiled, session),
         .Tokens(tokens) => {
             let total: i64 = 0

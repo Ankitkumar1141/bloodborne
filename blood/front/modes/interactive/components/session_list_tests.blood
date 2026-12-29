@@ -134,6 +134,36 @@ test "an error answer closes a list that is still waiting" {
     assert ui.screen is .None
 }
 
+test "a broken re: pattern says it is not valid, while re: and a valid miss say no matches" {
+    // #13
+    let ui = listed_ui([info("a", 2)])
+    type_chars(mut ui, ['r', 'e', ':', '(', 'f', 'i', 'x'])
+    let screen = shown(mut ui)
+    assert screen.contains("Not a valid pattern")
+    assert !screen.contains("No matching sessions")
+    assert !screen.contains("prompt a")
+}
+
+test "an empty re: pattern says no matching sessions" {
+    // #13
+    let ui = listed_ui([info("a", 2)])
+    type_chars(mut ui, ['r', 'e', ':'])
+    assert shown(mut ui).contains("No matching sessions")
+    assert !shown(mut ui).contains("Not a valid pattern")
+}
+
+test "a valid re: pattern that finds nothing says no matching sessions" {
+    // #13
+    let ui = listed_ui([info("a", 2)])
+    type_chars(mut ui, ['r', 'e', ':', 'f', 'i', 'x'])
+    assert shown(mut ui).contains("No matching sessions")
+    assert !shown(mut ui).contains("Not a valid pattern")
+}
+
+priv fn type_chars(mut ui: Ui, chars: Vec<u32>) {
+    for c in chars { let _ = key(mut ui, c) }
+}
+
 priv fn before(screen: str, first: str, second: str) -> bool {
     let a = std.text.find(screen, first) catch { std.NotFound { .. } => return false }
     let b = std.text.find(screen, second) catch { std.NotFound { .. } => return false }

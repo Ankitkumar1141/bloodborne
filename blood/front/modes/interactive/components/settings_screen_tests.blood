@@ -24,6 +24,23 @@ test "slash settings with key and value sends SetSetting directly" {
     assert fx.len() == 1 && fx[0] is .Send(.SetSetting { key: "retry.enabled", value: "false", project: false })
 }
 
+// #12
+test "an error notice closes a loading settings screen and an answer keeps it open" {
+    let ui = ready_ui()
+    let _ = keys_in(mut ui, "/settings")
+    let _ = press(mut ui, enter(), 0)
+    let _ = ui.event(.Notice { text: "Settings are not available yet", is_error: false })
+    assert ui.screen is .Some(.Settings(_))
+    let _ = ui.event(.Notice { text: "Settings are not available yet", is_error: true })
+    assert ui.screen is .None
+
+    let _ = keys_in(mut ui, "/settings")
+    let _ = press(mut ui, enter(), 0)
+    let _ = ui.event(.Settings { json: "{}" })
+    let _ = ui.event(.Notice { text: "Settings are not available yet", is_error: true })
+    assert ui.screen is .Some(.Settings(_))
+}
+
 // #6
 test "the settings screen has no share destination row" {
     let ui = ready_ui()

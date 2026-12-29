@@ -42,6 +42,15 @@ test "the model list is filtered and sorted" {
     assert model_lines(all, "OW") == ["b/owl  Owl"]
 }
 
+test "an empty model list says whether the search or the sign-in is the problem" {
+    // #10
+    let all: Vec<wire.Model> = [model_of("b", "owl", "Owl"), model_of("a", "fox", "Fox")]
+    assert no_models_message(all.len(), "clade") == "No model matches \"clade\". Run --list-models without a search to see all 2."
+    assert no_models_message(all.len(), "a\nb\x1b[31m") == "No model matches \"a b [31m\". Run --list-models without a search to see all 2."
+    assert no_models_message(0, "clade") == NO_MODELS
+    assert no_models_message(0, "") == NO_MODELS
+}
+
 test "a key needs a model and may not be a subscription token" {
     assert parse_args(["--api-key", "k", "--model", "m"]).errors.is_empty()
     assert parse_args(["--api-key", "k"]).errors == ["--api-key requires a model to be specified via --model, --provider/--model, or --models"]

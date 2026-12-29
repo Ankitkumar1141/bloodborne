@@ -80,3 +80,70 @@ test "a session starts a server with the variables its entry names" {
         check_servers(dir)?
     }
 }
+
+test "mcp add rejects --env on a --url server without echoing secret values" { // #11
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture,
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        let place = Place { cwd: "/w", home: "/h", agent_dir: "/a" }
+        let code = run_mcp_command(["add", "docs", "--url", "https://mcp.example/mcp", "--env", "TOKEN=secret-val"], place, false)
+        assert code == 1
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err.contains("--env") && err.contains("--header")
+        assert !err.contains("secret-val") && !err.contains("TOKEN")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+        assert !std.sys.Fs.exists("/a/mcp.json")?
+    }
+}
+
+test "mcp add rejects --header on a -- <command> server without echoing secret values" { // #11
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture,
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        let place = Place { cwd: "/w", home: "/h", agent_dir: "/a" }
+        let code = run_mcp_command(["add", "files", "--header", "X-Team: secret-hdr", "--", "npx", "some-server"], place, false)
+        assert code == 1
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err.contains("--header") && err.contains("--env")
+        assert !err.contains("secret-hdr") && !err.contains("X-Team")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+        assert !std.sys.Fs.exists("/a/mcp.json")?
+    }
+}
+
+test "mcp add saves --url with --header" { // #11
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture,
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        let place = Place { cwd: "/w", home: "/h", agent_dir: "/a" }
+        let code = run_mcp_command(["add", "docs", "--url", "https://mcp.example/mcp", "--header", "X-Team: docs"], place, false)
+        assert code == 0
+        assert std.sys.Fs.exists("/a/mcp.json")?
+        let text = std.sys.Fs.read_text("/a/mcp.json")?
+        assert text.contains("\"url\"") && text.contains("https://mcp.example/mcp")
+        assert text.contains("\"headers\"") && text.contains("\"X-Team\"") && text.contains("\"docs\"")
+    }
+}
+
+test "mcp add saves -- <command> with --env" { // #11
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture,
+        std.sys.Clock.Fixed, std.sys.Random.Fixed, wire.Abort.Never, ai.Transport.Curl, std.sys.SystemProcess, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.make_dir_all("/a")?
+        let place = Place { cwd: "/w", home: "/h", agent_dir: "/a" }
+        let code = run_mcp_command(["add", "files", "--env", "TOKEN=abc", "--", "npx", "some-server"], place, false)
+        assert code == 0
+        assert std.sys.Fs.exists("/a/mcp.json")?
+        let text = std.sys.Fs.read_text("/a/mcp.json")?
+        assert text.contains("\"command\"") && text.contains("\"npx\"")
+        assert text.contains("\"args\"") && text.contains("\"some-server\"")
+        assert text.contains("\"env\"") && text.contains("\"TOKEN\"") && text.contains("\"abc\"")
+    }
+}
