@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/sxnzs/bloodborne/main/scripts/insta
 bloodborne doctor
 ```
 
-Pass `--dry-run` to preview the resolved platform and URLs, `--version <tag>` to pin a release, or set `BLOODBORNE_INSTALL_DIR` to change the destination (default: `~/.local/bin`, which must be on your `PATH`). Prebuilt Linux `x64` and `arm64` archives are published on releases; macOS `arm64` builds are supported in CI and from source (the installer reports clearly if a macOS asset is not published on the requested release).
+Pass `--dry-run` to preview the resolved platform and URLs, `--version <tag>` to pin a release, or set `BLOODBORNE_INSTALL_DIR` to change the destination (default: `~/.local/bin`, which must be on your `PATH`). Prebuilt Linux (`x64`, `arm64`) and macOS (`arm64`) archives are published on releases.
 
 <details>
 <summary>Manual download and checksum verification (Linux)</summary>
@@ -60,7 +60,7 @@ See [the full runtime requirements table](blood/README.md#what-the-binary-needs-
 
 ### Build from source
 
-You need the [Blood toolchain](https://blood-lang.org/) v0.0.24, Clang 16 or newer, and `lld`. macOS `arm64` builds are supported in CI and from source (published release assets on `v0.5.0` are Linux `x64` and `arm64`).
+You need the [Blood toolchain](https://blood-lang.org/) v0.0.24, Clang 16 or newer, and `lld`. Prebuilt Linux (`x64`, `arm64`) and macOS (`arm64`) archives are published on releases, or you can build from source:
 
 ```bash
 git clone https://github.com/sxnzs/bloodborne.git

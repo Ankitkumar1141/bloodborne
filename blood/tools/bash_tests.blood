@@ -71,16 +71,16 @@ test "a timeout kills the whole group, also after the shell exited" {
         let temp = std.test.TempDir.with_prefix("tools-group")?
         defer std.test.TempDir.close_quiet(move temp)
         let setup = setup_in(temp.path())
-        let chatty = "rm -f ready; (echo tick; if command -v python3 >/dev/null 2>&1; then python3 -S -u -c 'import os, time\nos.close(os.open(\"ready\", os.O_CREAT | os.O_WRONLY))\nfor _ in range(300):\n    print(\"tick\", flush=True)\n    time.sleep(0.015)'; else echo ok > ready; i=0; while [ $$i -lt 200 ]; do echo tick; sleep 0.02; i=$$((i+1)); done; fi; echo done > survived) & while [ ! -f ready ]; do sleep 0.01; done; exit 3"
+        let chatty = "mkfifo ready; (if command -v perl >/dev/null 2>&1; then perl -e '$$|=1; print \"tick\\n\"; open(F, \">\", \"ready\") or exit 1; print F \"ok\\n\"; close(F); for (1..150) { select(undef, undef, undef, 0.02); print \"tick\\n\"; }'; elif command -v python3 >/dev/null 2>&1; then python3 -S -u -c 'import os, time\nprint(\"tick\", flush=True)\nfd = os.open(\"ready\", os.O_WRONLY)\nos.write(fd, b\"ok\\n\")\nos.close(fd)\nfor _ in range(150):\n    time.sleep(0.02)\n    print(\"tick\", flush=True)'; else echo tick; echo ok > ready; i=0; while [ $$i -lt 150 ]; do sleep 0.02; echo tick; i=$$((i+1)); done; fi; echo done > survived) & read _ < ready; exit 3"
         let w = std.json.Writer.new()
         w.object() { mut w =>
             w.field_str("command", chatty)
-            w.field_f64("timeout", 0.6)
+            w.field_f64("timeout", 1.5)
         }
         let got = settled(run_bash(setup, w.finish(), { text => {} }))
         assert got.starts_with("tick\n")
-        assert got.contains("Command timed out after 0.6 seconds. The shell exited with code 3 after ")
-        std.sys.Clock.sleep(std.time.millis(3500))
+        assert got.contains("Command timed out after 1.5 seconds. The shell exited with code 3 after ")
+        std.sys.Clock.sleep(std.time.millis(2200))
         assert contents("${setup.cwd}/survived") == "<missing>"
     }
 }

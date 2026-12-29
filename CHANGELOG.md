@@ -4,8 +4,11 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
 ### Added
 
+- Add a download for macOS on Apple Silicon (`bloodborne-macos-arm64.tar.gz`), a checksum-verifying installer (`scripts/install.sh`), and macOS clipboard image/text pasting (`pngpaste` and `pbpaste`).
 - On Hyprland, `--tools +screenshot,+keyboard` lets the model ask to see the focused monitor or type into a window. Each call needs your approval, even in Build mode.
 - Agents under `acp.agents` in `settings.json` that speak the Agent Client Protocol appear in `/model` as `acp/<id>`. Their own tools are refused unless your user-level settings have `"autoApproveTools": true` under `acp`.
 - Antigravity models from an installed, signed-in `agy` appear in `/model` and use Bloodborne's tools, with its catalog read from the ACP session.
