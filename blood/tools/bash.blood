@@ -152,8 +152,7 @@ priv fn check_timeout(timeout: Option<f64>) fails { Refusal } {
 }
 
 priv fn check_cwd(cwd: str) needs { std.sys.Fs } fails { Refusal } {
-    let is_dir = try { std.sys.Fs.stat(cwd)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
-    if !is_dir {
+    if !is_directory(cwd) {
         fail Refusal { message: "Working directory does not exist: $cwd\nCannot execute bash commands." }
     }
 }

@@ -71,7 +71,7 @@ test "a timeout kills the whole group, also after the shell exited" {
         let temp = std.test.TempDir.with_prefix("tools-group")?
         defer std.test.TempDir.close_quiet(move temp)
         let setup = setup_in(temp.path())
-        let chatty = "(for i in $$(seq 1 60); do echo tick; sleep 0.05; done; echo done > survived) & exit 3"
+        let chatty = "rm -f ready; (echo tick; echo ok > ready; for i in $$(seq 1 60); do echo tick; sleep 0.05; done; echo done > survived) & while [ ! -f ready ]; do sleep 0.01; done; exit 3"
         let w = std.json.Writer.new()
         w.object() { mut w =>
             w.field_str("command", chatty)
@@ -155,6 +155,22 @@ test "a missing directory or shell is reported" {
         let other = setup_in("/tmp")
         other.shell = "/no/such/shell"
         assert bash_says(other, "true") == "Custom shell path not found: /no/such/shell"
+    }
+}
+
+test "a symlinked working directory is accepted and a broken symlink is rejected" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-symlink-cwd")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        let real = "$dir/real"
+        let link = "$dir/link"
+        let broken = "$dir/broken"
+        std.sys.Fs.create_dir(real)?
+        std.sys.Fs.symlink(real, link)?
+        std.sys.Fs.symlink("$dir/missing", broken)?
+        assert bash_says(setup_in(link), "echo ok") == "ok\n"
+        assert bash_says(setup_in(broken), "true") == "Working directory does not exist: $broken\nCannot execute bash commands."
     }
 }
 

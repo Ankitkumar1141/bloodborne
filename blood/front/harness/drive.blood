@@ -82,7 +82,7 @@ priv fn scenarios(program: str, root: str) -> u64 needs { pty.PtySys, std.os.Lib
     std.sys.Fs.write("$root/rebound/keybindings.json", std.bytes.of_str("{\"app.tools.expand\": \"ctrl+y\"}"))?
     // The only programs the children can find are these links to this one.
     std.sys.Fs.create_dir("$root/bin")?
-    for name in ["wl-paste", "fake-editor"] {
+    for name in ["wl-paste", "pngpaste", "pbpaste", "fake-editor"] {
         let linked = try std.os.symlink(program, "$root/bin/$name")
         if linked.is_err() { fail std.sys.IoError { kind: .Denied, path: "$root/bin" } }
     }

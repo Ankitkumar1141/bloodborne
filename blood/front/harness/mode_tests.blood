@@ -18,5 +18,6 @@ test "a started process can never drive, and only the driver's child can guard" 
 
 test "only the driver's links are stand-ins" {
     assert standin_of("wl-paste") == .Some(.Clipboard) && standin_of("/tmp/x/bin/fake-editor") == .Some(.Editor)
+    assert standin_of("pngpaste") == .Some(.Clipboard) && standin_of("/tmp/x/bin/pbpaste") == .Some(.Clipboard)
     assert standin_of("/tmp/front-harness") is .None && standin_of("fake-editor-2") is .None
 }

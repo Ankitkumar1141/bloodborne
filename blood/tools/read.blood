@@ -38,7 +38,11 @@ pub fn read_with_range(setup: Setup, args: std.json.Value, loaded: (str, [u8]) -
 }
 
 priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if stat.kind is .Dir { return true }
+    if !(stat.kind is .Symlink) { return false }
+    let target = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return false }
+    try { std.sys.Fs.stat(target)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
 }
 
 // A directory path lists its entries through `bfd`, or refuses as other tools do when it is missing.
@@ -54,11 +58,20 @@ priv fn directory_outcome(setup: Setup, shown: str, path: str) -> wire.ToolOutco
     text_outcome("$shown is a directory. Entries:\n$entries")
 }
 
+pub const MAX_TOOL_FILE_BYTES: u64 = 33554432
+
+/// Refuses files larger than `limit` bytes before loading them into memory.
+pub fn check_file_size(len: u64, limit: u64, path: str) fails { Refusal } {
+    if len > limit {
+        fail Refusal { message: "File is too large to read ($len bytes; limit $limit bytes): $path" }
+    }
+}
+
 priv fn read_bytes(setup: Setup, path: str) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, wire.Abort } fails { Refusal } {
     let found = try std.sys.Fs.stat(path)
-    let kind = match found {
-        .Ok(stat) => stat.kind,
+    let (kind, len) = match found {
+        .Ok(stat) => (stat.kind, stat.len),
         .Err(error) => {
             let message = fs_message(error.kind, "access", path)
             if error.kind is .NotFound { fail Refusal { message: with_similar(setup, path, message) } }
@@ -68,6 +81,7 @@ priv fn read_bytes(setup: Setup, path: str) -> Vec<u8>
     if kind is .Dir { fail Refusal { message: "EISDIR: illegal operation on a directory, read" } }
     // A pipe or device could block forever or never end.
     if !(kind is .File) { fail Refusal { message: "Cannot read a non-regular file: $path" } }
+    check_file_size(len, MAX_TOOL_FILE_BYTES, path)?
     let loaded = try std.sys.Fs.read(path)
     match loaded {
         .Ok(bytes) => bytes,

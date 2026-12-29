@@ -21,7 +21,9 @@ priv enum Standin {
 
 // Chosen by the name the program was started under, which only the driver's links give it.
 priv fn standin_of(program: str) -> Option<Standin> {
-    if program == "wl-paste" || program.ends_with("/wl-paste") { return .Some(.Clipboard) }
+    if program == "wl-paste" || program.ends_with("/wl-paste")
+        || program == "pngpaste" || program.ends_with("/pngpaste")
+        || program == "pbpaste" || program.ends_with("/pbpaste") { return .Some(.Clipboard) }
     if program.ends_with("/fake-editor") { return .Some(.Editor) }
     .None
 }
@@ -31,12 +33,20 @@ priv fn emit(text: str) -> u8 needs { std.sys.Stdio } {
     if written.is_ok() { 0 } else { 1 }
 }
 
-// `wl-paste`: offers an image or only text, as `$DEMO_ROOT/clipboard-kind` says.
+// `wl-paste`, `pngpaste`, `pbpaste`: offer an image or only text, as `$DEMO_ROOT/clipboard-kind` says.
 priv fn clipboard_standin() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let own = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.with_capacity(0)
+    let program = str.from_utf8_lossy(own.view_of()).clone()
     let root: str = std.sys.Env.var("DEMO_ROOT") ?? ""
     let found: Option<str> = try std.sys.Fs.read_text("$root/clipboard-kind")
     let image = if found is .Some(kind) { kind == "image" } else { false }
     let first: str = std.sys.Env.arg(0) ?? ""
+    if program == "pngpaste" || program.ends_with("/pngpaste") {
+        return if image && first == "-" { emit(IMAGE_BYTES) } else { 1 }
+    }
+    if program == "pbpaste" || program.ends_with("/pbpaste") {
+        return if !image { emit("clipboard words") } else { 1 }
+    }
     if first == "--list-types" {
         return emit(if image { "text/plain\nimage/png\n" } else { "text/plain\n" })
     }
