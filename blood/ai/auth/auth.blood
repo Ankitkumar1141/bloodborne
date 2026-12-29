@@ -67,6 +67,9 @@ priv fn has_vertex_auth(setup: ProviderSetup, creds: Credentials, env: Map<str, 
 pub fn resolve_auth(provider: str, setup: ProviderSetup, creds: Credentials, cache: CommandCache)
     -> std.Result<Option<Auth>, str> needs { std.sys.Process } {
     if provider == "google-ai-ultra" {
+        if !creds.override_key.is_empty() {
+            return .Err("google-ai-ultra does not accept an API key. Sign in with /login, or use google/<model> with a Gemini API key.")
+        }
         let entry = child(creds.stored, provider)
         if !ultra_credential(entry, creds.env) { return .Err(ULTRA_LOGIN) }
         return .Ok(.Some(oauth_auth(provider, entry, creds.env)))

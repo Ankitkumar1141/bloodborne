@@ -54,15 +54,16 @@ pub fn compose(mut ui: Ui, mut transcript: Transcript, width: u64, height: u64, 
     let page = if height > fixed + 1 { height - fixed } else { 1 }
     let (shown, body) = transcript_rows(mut ui, mut transcript, content, page, now_ms)
     let frame = Frame { room: Room { editor: content_width(content), transcript: body }, margin, content }
-    for row in shown { frame.rows.push(row.clone()) }
-    for row in above { frame.rows.push(row.clone()) }
+    frame.rows.reserve(shown.len() + above.len() + panel.rows.len() + footer.len())
+    for row in move shown { frame.rows.push(move row) }
+    for row in move above { frame.rows.push(move row) }
     let panel_top = frame.rows.len()
-    for row in panel.rows { frame.rows.push(row.clone()) }
-    for row in footer { frame.rows.push(row.clone()) }
+    for row in move panel.rows { frame.rows.push(move row) }
+    for row in move footer { frame.rows.push(move row) }
     // When everything does not fit, the top goes.
     let cut = frame.rows.len().saturating_sub(height)
     if cut > 0 {
-        let kept: Vec<Line> = []
+        let kept: Vec<Line> = Vec.with_capacity(frame.rows.len() - cut)
         for i in cut..frame.rows.len() { kept.push(frame.rows[i].clone()) }
         frame.rows = kept
     }
@@ -87,12 +88,12 @@ pub fn compose_scrollback(mut ui: Ui, mut transcript: Transcript, width: u64, he
     let same = transcript.take_same()
     // The title is as old as the first row below it.
     if same > 0 && kept >= header.len() + same { frame.same = header.len() + same } else { same = 0 }
-    if same == 0 { for row in header { frame.rows.push(row.clone()) } }
-    for row in transcript.window(same, transcript.height() - same) { frame.rows.push(row.clone()) }
-    for row in status_rows(ui, width, height, now_ms) { frame.rows.push(row.clone()) }
+    if same == 0 { for row in move header { frame.rows.push(move row) } }
+    for row in move transcript.window(same, transcript.height() - same) { frame.rows.push(move row) }
+    for row in move status_rows(ui, width, height, now_ms) { frame.rows.push(move row) }
     let panel_top = frame.same + frame.rows.len()
-    for row in panel.rows { frame.rows.push(row.clone()) }
-    for row in footer_rows(ui.view, ui.branch, ui.home, width) { frame.rows.push(row.clone()) }
+    for row in move panel.rows { frame.rows.push(move row) }
+    for row in move footer_rows(ui.view, ui.branch, ui.home, width) { frame.rows.push(move row) }
     if panel.cursor is .Some((column, row)) { frame.cursor = .Some((column, panel_top + row)) }
     frame
 }
@@ -177,15 +178,16 @@ priv fn transcript_rows(mut ui: Ui, mut transcript: Transcript, width: u64, page
     ui.seen_rows = total
     let most = total.saturating_sub(body)
     if ui.scroll > most { ui.scroll = most }
-    reveal_match(mut ui, transcript, header.clone(), most, body)
+    let header_len = header.len()
+    if ui.search.is_some() { reveal_match(mut ui, transcript, header, most, body) }
     let first = most - ui.scroll
-    ui.first_row = header.len() + first
-    let rows: Vec<Line> = []
-    for row in header { if rows.len() < page { rows.push(row.clone()) } }
-    for row in transcript.window(first, body) { rows.push(row.clone()) }
+    ui.first_row = header_len + first
+    let rows: Vec<Line> = Vec.with_capacity(page)
+    for row in move header { if rows.len() < page { rows.push(move row) } }
+    for row in move transcript.window(first, body) { rows.push(move row) }
     while rows.len() < page { rows.push(blank()) }
-    mark_matches(ui, mut rows, header.len(), first)
-    if ui.scroll > 0 && rows.len() > header.len() {
+    mark_matches(ui, mut rows, header_len, first)
+    if ui.scroll > 0 && rows.len() > header_len {
         let below = ui.scroll
         rows[rows.len() - 1] = line(clip("  ↓ $below more rows", width), .Accent)
     }

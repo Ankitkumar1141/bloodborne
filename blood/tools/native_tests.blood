@@ -25,6 +25,8 @@ test "plain searches become bgrep" {
     assert route_of("rg --files --type=md docs") == "bgrep: --files --type=md docs"
     assert route_of("rg -o -I --no-heading pattern a.txt") == "bgrep: -o -I --no-heading pattern a.txt"
     assert route_of("grep -q needle a.txt") == "bgrep: --no-ignore --hidden -q needle a.txt"
+    assert route_of("grep -- -foo a.txt") == "bgrep: --no-ignore --hidden -- -foo a.txt"
+    assert route_of("rg -- -v src") == "bgrep: -- -v src"
 }
 
 test "direct Blood CLI commands bypass the shell" {
@@ -63,10 +65,14 @@ test "fd and simple find become bfd" {
     assert route_of("fd src/main.blood") == "bfd: src/main.blood"
     assert route_of("find . -type f -name '*.props'") == "bfd: -I -H -t file -g *.props ."
     assert route_of("find src -maxdepth 2 -iname '*.Blood'") == "bfd: -I -H -d 2 -i -g *.Blood src"
-    assert route_of("find . -type d") == "bfd: -I -H -t dir ."
+    assert route_of("find src -name '*.blood' -maxdepth 2") == "bfd: -I -H -d 2 -g *.blood src"
+    assert route_of("find src -name '-foo'") == "bfd: -I -H -g -- -foo src"
+    assert route_of("find . -type d") == "bfd: -I -H -t dir --  ."
+    assert route_of("find src -type d") == "bfd: -I -H -t dir --  src"
     // Verbs and operators bfd has no equal for.
     assert route_of("find . -name '*.ts' -delete") == "shell"
     assert route_of("find . -name '*.ts' -o -name '*.tsx'") == "shell"
+    assert route_of("find src -name '*.ts' -name 'a*'") == "shell"
     assert route_of("find -name '*.ts'") == "shell"
     assert route_of("find . -maxdepth deep") == "shell"
     assert route_of("fd -x rm src") == "shell"
@@ -78,8 +84,14 @@ test "ls of the working directory becomes bfd" {
     assert route_of("ls -1") == "bfd: -d 1 -I"
     assert route_of("ls -a .") == "bfd: -d 1 -I -H"
     assert route_of("ls --color=never") == "bfd: -d 1 -I"
+    assert route_of("ls --color=auto") == "bfd: -d 1 -I"
+    assert route_of("ls --color=always") == "shell"
+    assert route_of("ls --color") == "shell"
+    assert route_of("ls --color=bogus") == "shell"
+    assert route_of("ls --colorful") == "shell"
     // Named operands are checked against the file system before `bfd` is used.
     assert route_of("ls src") == "bfd: -d 1 -I --  src"
+    assert route_of("ls . .") == "bfd: -d 1 -I --  . ."
     assert route_of("ls -a src sub") == "bfd: -d 1 -I -H --  src sub"
     // Long format is blood-bank's bls.
     assert route_of("ls -l") == "bls: -l"
@@ -143,6 +155,9 @@ test "blood-bank shell-owned commands stay with the shell" {
     assert route_of("cat -x a") == "shell"
     assert route_of("head -n") == "shell"
     assert route_of("head -n a") == "shell"
+    assert route_of("head -n 1K f") == "shell"
+    assert route_of("head -n 1b f") == "shell"
+    assert route_of("head -n 1xyz f") == "shell"
     // bnl does not know nl's section marks.
     assert route_of("nl a") == "shell"
     // bhead does not take the last of two counts.
@@ -213,6 +228,7 @@ test "du, jq and awk are routed only as far as their flags carry over" {
     assert route_of("du -sb a.txt") == "bdu: -s -b a.txt"
     assert route_of("du -shb src") == "shell"
     assert route_of("du -s .") == "bdu: -s ."
+    assert route_of("du -s -- -dir") == "bdu: -s -- -dir"
     assert route_of("du src") == "shell"
     assert route_of("du -a src") == "shell"
     assert route_of("jq -r .name package.json") == "bjq: -r .name package.json"
@@ -224,6 +240,8 @@ test "du, jq and awk are routed only as far as their flags carry over" {
     assert route_of("awk -v n=2 'NR==n' a.txt") == "bawk: -v n=2 NR==n a.txt"
     assert route_of("awk -f prog.awk a.txt") == "bawk: -f prog.awk a.txt"
     assert route_of("awk") == "shell"
+    assert route_of("awk -v n=2") == "shell"
+    assert route_of("awk -F ,") == "shell"
     assert route_of("awk -x '{print}' a.txt") == "shell"
 }
 

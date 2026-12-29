@@ -148,7 +148,7 @@ The fakes that `agent` tests share are in `agent/testing`.
 - **`curl` carries HTTPS by default.** Blood documents its own TLS as unaudited and not for production, and these requests carry API keys. Secrets go to `/usr/bin/curl` on stdin, never in arguments. `BLOODBORNE_TRANSPORT=native` opts in to Blood's TLS.
 - **Shell commands do not get provider keys.** `bash` and `!` commands run without variables such as `ANTHROPIC_API_KEY`, `BLOODBORNE_ULTRA_CLIENT_SECRET` and `BLOODBORNE_SERVER_TOKEN`.
   - `"shellApiKeys": true` in your user-level `settings.json` passes the provider API keys on, while still hiding `BLOODBORNE_SERVER_TOKEN` and `BLOODBORNE_ULTRA_CLIENT_SECRET`. A project cannot set it.
-  - Hand-off agents keep the keys, because they sign in with them. AWS access keys and variables that `models.json` names are passed on.
+  - Hand-off agents keep the provider keys, because they sign in with them, while still hiding `BLOODBORNE_SERVER_TOKEN` and `BLOODBORNE_ULTRA_CLIENT_SECRET`. AWS access keys and variables that `models.json` names are passed on.
   - This stops keys from ending up in output by accident. It is not a sandbox: a command runs as you and can read `auth.json`.
 - **Requests say who sent them.** `User-Agent` and gateway attribution say `bloodborne`, never another product (including `x-goog-api-client: bloodborne/<version>` on `google` and `google-vertex`).
   - The Codex sign-in uses the public client ID of OpenAI's Codex CLI, with `bloodborne` as the originator. OpenAI could stop accepting that.

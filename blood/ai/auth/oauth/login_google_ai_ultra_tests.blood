@@ -92,7 +92,7 @@ test "Google AI Ultra browser sign-in, DPoP challenges, model request and logout
         assert pasting(config, provider, "good%2Fcode", "") == ""
         let url = User.links()[0].clone()
         assert url.starts_with("$ULTRA_AUTHORIZE?") && url.contains("code_challenge_method=S256")
-        assert url.contains("access_type=offline")
+        assert url.contains("access_type=offline") && url.contains("prompt=consent")
         assert url.contains("generative-language.peruserquota") && !url.contains("test-secret")
         assert url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A") && url.contains("%2Foauth2callback")
         let first = stored_of(config, provider)
@@ -169,5 +169,41 @@ test "Google AI Ultra checks the ID token claims from the token endpoint" {
             let invalid = "header.${std.enc.base64_str(payload.encode(), .UrlNoPad)}.signature"
             assert !ultra_identity(invalid, "test-client", "nonce")
         }
+    }
+}
+
+priv layer ExchangeNonceEndpoint: Transport, Sends needs { User } {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn count() -> u64 { sent.load(.SeqCst) }
+    fn send(call: HttpCall, on: Received -> bool) fails { TransportError } {
+        let n = sent.fetch_add(1, .SeqCst)
+        let invalid = TransportError.Network { detail: "unexpected exchange request" }
+        let parts = (header_value(call.headers, "dpop") ?? "").split(".")
+        if parts.len() != 3 { fail invalid }
+        let decoded: Option<std.json.Value> = try dpop_part(parts[1])
+        let .Some(claims) = decoded else { fail invalid }
+        if n == 0 {
+            let _ = on(.Head { status: 400, headers: [Header { name: "DPoP-Nonce", value: "exch-nonce" }] })
+            let _ = on(.Chunk { bytes: std.bytes.of_str(r#"{"error":"use_dpop_nonce"}"#) })
+            return
+        }
+        if word(claims, "nonce", "") != "exch-nonce" { fail invalid }
+        let body = ultra_exchange_answer(call.body, claims)
+        let _ = on(.Head { status: 200, headers: [] })
+        let _ = on(.Chunk { bytes: std.bytes.of_str(body) })
+    }
+}
+
+test "Google AI Ultra authorization code exchange retries DPoP nonce challenges" {
+    provide { std.sys.Host, std.tasks.PoolTasks, AbortSwitch, QuietUser, ExchangeNonceEndpoint } {
+        let temp = std.test.TempDir.with_prefix("ultra-exch-nonce")?
+        defer { let _ = try temp.close() }
+        let model = interactions_model()
+        let config = settings_for(model, ULTRA_ID_VARIABLE, "test-client")
+        config.env.insert(ULTRA_SECRET_VARIABLE.clone(), "test-secret")
+        config.auth_path = "${temp.path()}/auth.json"
+        assert pasting(config, model.provider, "good%2Fcode", "") == ""
+        assert Sends.count() == 2
+        assert word(stored_of(config, model.provider), "access", "") == "first"
     }
 }

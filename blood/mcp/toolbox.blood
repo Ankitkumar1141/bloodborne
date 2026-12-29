@@ -387,6 +387,7 @@ priv fn run_list_resources(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     let next_cursor: Option<str> = .None
     let lost: Vec<str> = []
     let matched = 0u64
+    let effective_cursor: Option<str> = if wanted.is_some() { cursor } else { .None }
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled || !mgr.slots[i].connected || !mgr.slots[i].has_resources { continue }
         if mgr.slots[i].config.exposures.server == .Hidden { continue }
@@ -401,7 +402,7 @@ priv fn run_list_resources(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
         let failed: Option<str> = .None
         match move taken {
             .Ok(client) => {
-                let (c2, res) = client.list_resources(if wanted.is_some() { cursor.clone() } else { .None })
+                let (c2, res) = client.list_resources(effective_cursor)
                 put_conn(mut mgr.slots[i].conn, move c2)
                 match res {
                     .Ok((items, next)) => {
@@ -450,6 +451,7 @@ priv fn run_list_templates(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
     let next_cursor: Option<str> = .None
     let lost: Vec<str> = []
     let matched = 0u64
+    let effective_cursor: Option<str> = if wanted.is_some() { cursor } else { .None }
     for i in 0..mgr.slots.len() {
         if !mgr.slots[i].config.enabled || !mgr.slots[i].connected || !mgr.slots[i].has_resources { continue }
         if mgr.slots[i].config.exposures.server == .Hidden { continue }
@@ -464,7 +466,7 @@ priv fn run_list_templates(mut mgr: Manager, args_json: str) -> wire.ToolOutcome
         let failed: Option<str> = .None
         match move taken {
             .Ok(client) => {
-                let (c2, res) = client.list_resource_templates(if wanted.is_some() { cursor.clone() } else { .None })
+                let (c2, res) = client.list_resource_templates(effective_cursor)
                 put_conn(mut mgr.slots[i].conn, move c2)
                 match res {
                     .Ok((items, next)) => {

@@ -69,13 +69,13 @@ pub fn with_key(base: std.json.Value, key: str, value: std.json.Value) -> std.js
     let done = false
     for (name, old) in members(base) {
         if name == key {
-            out.push(name.clone(), value.clone())
+            out.push(name, value)
             done = true
         } else {
-            out.push(name.clone(), old.clone())
+            out.push(name, old)
         }
     }
-    if !done { out.push(key.clone(), value.clone()) }
+    if !done { out.push(key, value) }
     out.finish()
 }
 

@@ -1,0 +1,11 @@
+// Resource switching globs, including non-ASCII UTF-8 paths and patterns.
+namespace agent
+
+test "switches match and toggle non-ASCII UTF-8 globs without panicking" {
+    let s = Switches { entries: ["!caf\u{E9}/*", "+caf\u{E9}/keep.md", "!\u{65E5}\u{672C}?.md"], base: "/r" }
+    assert !s.allows("/r/caf\u{E9}/drop.md")
+    assert s.allows("/r/caf\u{E9}/keep.md")
+    assert !s.allows("/r/\u{65E5}\u{672C}1.md")
+    assert s.allows("/r/\u{65E5}\u{672C}12.md")
+    assert s.allows("/r/plain.md")
+}

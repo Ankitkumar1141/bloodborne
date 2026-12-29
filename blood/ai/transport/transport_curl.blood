@@ -10,7 +10,7 @@ const INLINE_BODY_LIMIT: u64 = 8_000_000
 const POLL_NS: u64 = 50_000_000
 
 /// The default transport.
-pub layer Transport.Curl: Transport needs { std.sys.Process, std.sys.Fs, std.sys.Clock, wire.Abort } {
+pub layer Transport.Curl: Transport needs { std.sys.Process, std.sys.Fs, std.sys.Random, wire.Abort } {
     fn send(call: HttpCall, on: Received -> bool) fails { TransportError } {
         curl_send(call, on)?
     }
@@ -25,7 +25,7 @@ priv enum PumpEnd {
 }
 
 priv fn curl_send(call: HttpCall, on: Received -> bool)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, wire.Abort } fails { TransportError } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, wire.Abort } fails { TransportError } {
     if wire.Abort.requested() { fail .Aborted }
     check_headers(call.headers)?
     if call.body.len() <= INLINE_BODY_LIMIT {
@@ -45,8 +45,11 @@ priv fn check_headers(headers: Vec<Header>) fails { TransportError } {
     }
 }
 
-priv fn spill_body(body: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { TransportError } {
-    let dir = "/tmp/blood-ai-${std.sys.Clock.now()}-${std.sys.Clock.wall().ns}"
+priv fn spill_body(body: str) -> str needs { std.sys.Fs, std.sys.Random } fails { TransportError } {
+    // A predictable name in a world-writable folder lets another user pre-create the folder or a link in it.
+    let drawn = try std.sys.Random.bytes(12)
+    let .Ok(random) = drawn else { fail .Network { detail: "Cannot draw random bytes for the request body" } }
+    let dir = "/tmp/blood-ai-${std.enc.hex_str(random.view_of())}"
     try {
         std.sys.Fs.create_dir_mode(dir, 0o700)?
         std.sys.write_text("$dir/body.json", body)?

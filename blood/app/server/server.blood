@@ -34,10 +34,11 @@ pub fn run_serve(
     } fails { Refused } {
     let token = a.serve_token.clone() ?? (std.sys.Env.var(TOKEN_VARIABLE) ?? "")
     if !token.is_empty() && !is_token(token) { fail Refused { reason: "A server token can only hold letters, digits and -._~+/, and end in =" } }
+    check_exposure(a.serve_host, token, a.allow_remote)?
     let server = Server.open(a.serve_host, a.serve_port)?
     defer Server.close(move server)
     if token.is_empty() && !is_loopback(a.serve_host) {
-        std.sys.Stdio.eprintln("Warning: anyone who can reach ${server.url()} can run commands on this machine. Set a token with --token or $TOKEN_VARIABLE.")
+        std.sys.Stdio.eprintln("Warning: --allow-remote serves without a token; anyone who can reach ${server.url()} can run commands on this machine.")
     }
     let _ = try std.sys.Stdio.write_out("${server.url()}\n")
     let handed = agent.hand_over_session(move setup, move session)
@@ -55,7 +56,9 @@ pub fn is_token(text: str) -> bool {
     while end > 0 && text.byte(end - 1) == '=' { end -= 1 }
     for i in 0..end {
         let b = text.byte(i)
-        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || "-._~+/".contains(text[i..i + 1])) { return false }
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || b == '-' || b == '.' || b == '_' || b == '~' || b == '+' || b == '/'
+        if !ok { return false }
     }
     end > 0
 }
@@ -112,12 +115,19 @@ pub fn is_loopback(host: str) -> bool {
     plain == "localhost" || plain == "::1" || plain.starts_with("127.")
 }
 
+// A server without a token lets anyone who can reach it run commands, so a non-loopback host needs
+// a token unless the user asks for it with --allow-remote.
+priv fn check_exposure(host: str, token: str, allow_remote: bool) fails { Refused } {
+    if !token.is_empty() || is_loopback(host) || allow_remote { return }
+    fail Refused { reason: "Refusing to listen on $host without a token: anyone who can reach it could run commands on this machine. Set a token with --token or $TOKEN_VARIABLE, or pass --allow-remote." }
+}
+
 priv fn without_brackets(host: str) -> str {
     if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
 }
 
 /// Serves until the engine has closed, then tells every client and hangs up. An empty token lets every
-/// program on a reachable machine in.
+/// program in; `run_serve` refuses that on a reachable host unless `--allow-remote` is set.
 pub fn Server.run(server: Server, commands: std.sync.Channel<wire.Command>, events: std.sync.Channel<wire.Event>, token: str)
     needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
     server.run_with_backlog(commands, events, token, MAX_BACKLOG_BYTES)
@@ -495,6 +505,8 @@ priv fn Client.respond(mut c: Client, route: Route, body: str, hub: Hub, command
             let _ = r.header(mut c.tx, "Content-Type", "text/event-stream")
             let _ = r.header(mut c.tx, "Cache-Control", "no-cache")
             let _ = r.header(mut c.tx, "Connection", "keep-alive")
+            let _ = r.header(mut c.tx, "X-Content-Type-Options", "nosniff")
+            let _ = r.header(mut c.tx, "Referrer-Policy", "no-referrer")
             // A proxy that collects the stream first would hold every event back.
             let _ = r.header(mut c.tx, "X-Accel-Buffering", "no")
             r.finish_headers(mut c.tx)
@@ -524,12 +536,12 @@ priv fn Client.answer(mut c: Client, status: u16, kind: str, body: str) {
     let _ = r.header(mut c.tx, "Cache-Control", "no-store")
     let _ = r.header(mut c.tx, "Connection", "close")
     let _ = r.header(mut c.tx, "X-Content-Type-Options", "nosniff")
+    // The page's address and API calls can hold the token, so never send it in a Referer.
+    let _ = r.header(mut c.tx, "Referrer-Policy", "no-referrer")
     if status == 401 { let _ = r.header(mut c.tx, "WWW-Authenticate", "Bearer") }
     if kind != JSON_TYPE {
         let _ = r.header(mut c.tx, "Content-Security-Policy", PAGE_POLICY)
         let _ = r.header(mut c.tx, "X-Frame-Options", "DENY")
-        // The page's own address can hold the token.
-        let _ = r.header(mut c.tx, "Referrer-Policy", "no-referrer")
     }
     let b = r.begin_body_sized(mut c.tx, body.len())
     c.tx.push_str(body)

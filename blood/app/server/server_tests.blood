@@ -158,13 +158,16 @@ test "health, page and state are answered and a command changes the state" {
         let wrong = with_server("") { port, mut wrong =>
             let health = answer_to(port, get("/health"))
             wrong.unless(health.starts_with("HTTP/1.1 200 OK\r\n") && health.contains("Content-Type: application/json\r\n"), health)
+            wrong.unless(health.contains("Referrer-Policy: no-referrer\r\n"), health)
             wrong.unless(health.ends_with("\r\n\r\n{\"ok\":true,\"version\":\"$VERSION\"}"), health)
             let page = answer_to(port, get("/"))
             wrong.unless(page.starts_with("HTTP/1.1 200 ") && page.contains("Content-Type: text/html") && page.ends_with("</html>\n"), page)
+            wrong.unless(page.contains("Referrer-Policy: no-referrer\r\n"), page)
             for ui_part in ["--ground: #090909", "id=\"model-select\"", "id=\"thinking-select\"", "id=\"ctx-fill\"", "diff-add"] {
                 wrong.unless(page.contains(ui_part), "$ui_part in page")
             }
             let state = answer_to(port, get("/state"))
+            wrong.unless(state.contains("Referrer-Policy: no-referrer\r\n"), state)
             for part in ["\"agentMode\":\"build\"", "\"thinkingLevel\":", "\"model\":{\"id\":\"one\"", "\"sessionId\":\"", "\"busy\":false", "\"todos\":[]"] {
                 wrong.unless(state.contains(part), "$part in $state")
             }
@@ -391,6 +394,22 @@ test "only hosts that can be bound are taken" {
     }
     assert is_loopback("localhost") && is_loopback("127.0.0.1") && is_loopback("[::1]") && !is_loopback("0.0.0.0") && !is_loopback("::")
     assert is_token("aZ9-._~+/==") && !is_token("a b") && !is_token("") && !is_token("a\n") && !is_token("a=b")
+    assert !is_token("caf\u{E9}") && !is_token("\u{1F600}") && !is_token("a\u{E9}=")
+}
+
+// Why `check_exposure` refused the server. Empty when it allows it.
+priv fn exposure_refusal(host: str, token: str, allow_remote: bool) -> str {
+    check_exposure(host, token.clone(), allow_remote) catch { Refused { reason } => return reason.clone() }
+    ""
+}
+
+test "a reachable server needs a token unless explicitly allowed" {
+    assert exposure_refusal("0.0.0.0", "", false).contains("--allow-remote")
+    assert exposure_refusal("::", "", false).starts_with("Refusing to listen on :: without a token")
+    assert exposure_refusal("192.0.2.10", "", false).contains("--token")
+    assert exposure_refusal("0.0.0.0", "", true) == ""
+    assert exposure_refusal("0.0.0.0", "s3+cret", false) == ""
+    for host in ["127.0.0.1", "localhost", "[::1]"] { assert exposure_refusal(host, "", false) == "" }
 }
 
 test "a client that joins later does not get an earlier screenshot" {

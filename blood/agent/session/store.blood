@@ -16,20 +16,25 @@ const NO_MESSAGES: str = "(no messages)"
 /// instead of decoding the entire session into memory.
 pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } {
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
-    let text = std.bytes.Bytes.from_vec(bytes).into_str_lossy()
-    let lines = std.text.split_views(text, "\n")
-    let header_idx: Option<u64> = .None
+    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    let raw: [u8] = text
+    let total = raw.len()
+    let pos: u64 = 0
     let header: Option<Header> = .None
-    for i in 0..lines.len() {
-        let line: view str = std.text.trim_view(lines[i])
-        if line.is_empty() || !is_json(line) { continue }
-        let .Ok(h) = try header_from(line.to_owned(), path) else { return .None }
-        header_idx = .Some(i)
-        header = .Some(h)
-        break
+    let after_header: u64 = 0
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let (a, b) = trim_span(raw, pos, end)
+        let next = if end < total { end + 1 } else { total }
+        if a < b && is_json_bytes(raw[a..b]) {
+            let .Ok(h) = try header_from(text[a..b].clone(), path) else { return .None }
+            header = .Some(h)
+            after_header = next
+            break
+        }
+        pos = next
     }
     let .Some(h) = header else { return .None }
-    let start = (header_idx ?? 0) + 1
     if h.version < FORMAT_VERSION { return session_info_legacy(path) }
     let info = wire.SessionInfo {
         path: path.clone(), id: h.id.clone(), cwd: h.cwd.clone(), name: .None,
@@ -37,14 +42,19 @@ pub fn session_info(path: str) -> Option<wire.SessionInfo> needs { std.sys.Fs } 
     }
     let newest: u64 = 0
     let said: Vec<str> = []
-    let pos: u64 = 0
-    for i in 0..lines.len() {
-        let len = lines[i].len()
-        let from = pos
-        let to = from + len
-        pos = to + 1
-        if i < start || len == 0 { continue }
-        if (try scan_session_info_line(text, from, to, mut info, mut newest, mut said)).is_err() { continue }
+    let cached_ts: str = ""
+    let cached_ms: u64 = 0
+    pos = after_header
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let (a, b) = trim_span(raw, pos, end)
+        if a < b && raw[a] == '{' && raw[b - 1] == '}' {
+            if (try scan_session_info_line(raw[a..b], mut info, mut newest, mut said, mut cached_ts, mut cached_ms)).is_err() {
+                pos = if end < total { end + 1 } else { total }
+                continue
+            }
+        }
+        pos = if end < total { end + 1 } else { total }
     }
     if newest > 0 { info.modified_ms = newest }
     if info.first_prompt.is_empty() { info.first_prompt = NO_MESSAGES }
@@ -81,62 +91,164 @@ priv fn session_info_legacy(path: str) -> Option<wire.SessionInfo> needs { std.s
     .Some(info)
 }
 
-// Single-pass extraction for session listing: avoids decoding toolResult payloads, base64 images,
+// Single-pass Pull extraction for session listing: avoids decoding toolResult payloads, base64 images,
 // usage objects, and full Entry structures.
 priv fn scan_session_info_line(
-    text: str, from: u64, to: u64, mut info: wire.SessionInfo, mut newest: u64, mut said: Vec<str>,
+    line: [u8], mut info: wire.SessionInfo, mut newest: u64, mut said: Vec<str>,
+    mut cached_ts: str, mut cached_ms: u64,
 ) fails { std.json.Bad } {
-    let line: view str = std.text.trim_view(text[from..to])
-    if line.is_empty() || !line.starts_with("{") || !line.ends_with("}") { return }
-    let c = std.json.Cursor.new(line)
-    let _id = c.field("id")?.as_str()?
-    let kind = c.field("type")?.as_str()?
-    if kind == "session_info" {
-        let raw_name = c.opt_str("name")?
-        info.name = match raw_name {
-            .Some(s) => {
-                let t = s.trim()
-                if t.is_empty() { .None } else { .Some(t) }
+    let p = std.json.Pull.new(line)
+    p.enter_object()?
+    let has_id = false
+    let kind: str = ""
+    let entry_at: u64 = 0
+    let name_val: Option<str> = .None
+    let saw_name = false
+    let msg_role: str = ""
+    let msg_at: u64 = 0
+    let msg_text: str = ""
+    let saw_msg = false
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 2 && std.json.key_eq(key, "id") {
+            if p.peek_kind()? is .Str {
+                let _ = p.read_str_raw()?
+                has_id = true
+            } else {
+                p.skip_value()?
             }
-            .None => .None,
+        } else if n == 4 {
+            if std.json.key_eq(key, "type") {
+                if p.peek_kind()? is .Str { kind = p.read_str()? } else { p.skip_value()? }
+            } else if std.json.key_eq(key, "name") {
+                saw_name = true
+                if p.peek_kind()? is .Str {
+                    let t = p.read_str()?.trim()
+                    name_val = if t.is_empty() { .None } else { .Some(t) }
+                } else {
+                    p.skip_value()?
+                    name_val = .None
+                }
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 9 && std.json.key_eq(key, "timestamp") {
+            if p.peek_kind()? is .Str {
+                let raw_ts = p.read_str_raw()?
+                if !cached_ts.is_empty() && std.bytes.eq(raw_ts, cached_ts) {
+                    entry_at = cached_ms
+                } else {
+                    let s = std.json.key_str(raw_ts) ?? ""
+                    let ms = iso_to_ms(s) ?? 0
+                    cached_ts = s
+                    cached_ms = ms
+                    entry_at = ms
+                }
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 7 && std.json.key_eq(key, "message") {
+            if p.peek_kind()? is .Object {
+                saw_msg = true
+                scan_message_summary(line, mut p, mut msg_role, mut msg_at, mut msg_text)?
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
         }
+    }
+    if !has_id || !p.at_end() { return }
+    if kind == "session_info" {
+        info.name = if saw_name { name_val } else { .None }
         return
     }
-    if kind != "message" { return }
-    let m = c.field("message")?
-    let role = m.field("role")?.as_str()?
-    if role == "toolResult" {
+    if kind != "message" || !saw_msg { return }
+    if msg_role == "toolResult" {
         info.messages += 1
         return
     }
-    if role != "user" && role != "assistant" { return }
+    if msg_role != "user" && msg_role != "assistant" { return }
     info.messages += 1
-    let msg_ms = m.f64_or("timestamp", 0.0)?.to_u64()
-    let at = if msg_ms > 0 { msg_ms } else { iso_to_ms(c.str_or("timestamp", "") ?? "") ?? 0 }
+    let at = if msg_at > 0 { msg_at } else { entry_at }
     if at > newest { newest = at }
-    let snippet = extract_text_content(m)?
-    if role == "user" && info.first_prompt.is_empty() { info.first_prompt = snippet.clone() }
-    said.push(snippet)
+    if msg_role == "user" && info.first_prompt.is_empty() { info.first_prompt = msg_text.clone() }
+    said.push(msg_text)
 }
 
-// Extracts only `"text"` blocks (or a string `content`) from a message cursor, skipping images,
-// thinking blocks, and tool calls without allocating intermediate wire blocks.
-priv fn extract_text_content(m: std.json.Cursor) -> str fails { std.json.Bad } {
-    let .Some(v) = m.opt_field("content")? else { return "" }
-    match v.kind()? {
-        .Str => v.as_str()?,
+priv fn scan_message_summary(line: [u8], mut p: std.json.Pull, mut role: str, mut msg_at: u64, mut snippet: str) fails { std.json.Bad } {
+    p.enter_object()?
+    let content_start: u64 = 0
+    let saw_content = false
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 4 && std.json.key_eq(key, "role") {
+            if p.peek_kind()? is .Str {
+                role = p.read_str()?
+                if role == "toolResult" {
+                    snippet = ""
+                    saw_content = false
+                }
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 9 && std.json.key_eq(key, "timestamp") {
+            if p.peek_kind()? is .Number { msg_at = p.read_f64()?.to_u64() } else { p.skip_value()? }
+        } else if n == 7 && std.json.key_eq(key, "content") {
+            // Skip huge toolResult payloads without allocating strings.
+            if role == "toolResult" {
+                saw_content = false
+                p.skip_value()?
+            } else if role.is_empty() {
+                content_start = p.offset()
+                saw_content = true
+                p.skip_value()?
+            } else {
+                saw_content = false
+                snippet = extract_text_pull(mut p)?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if saw_content && (role == "user" || role == "assistant") {
+        let cp = std.json.Pull.new(line[content_start..])
+        snippet = extract_text_pull(mut cp)?
+    }
+}
+
+priv fn extract_text_pull(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => p.read_str()?,
         .Array => {
             let parts: Vec<str> = []
-            let items = v
-            while items.next_elem()? is .Some(item) {
-                if !(item.kind()? is .Object) { continue }
-                if (item.str_or("type", "") ?? "") == "text" {
-                    parts.push(item.str_or("text", "") ?? "")
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if !(kind is .Object) {
+                    p.skip_value()?
+                    continue
                 }
+                p.enter_object()?
+                let is_text = false
+                let val: str = ""
+                while p.next_field_key()? is .Some(k) {
+                    let kn = k.len()
+                    if kn == 4 && std.json.key_eq(k, "type") {
+                        if p.peek_kind()? is .Str { is_text = std.json.key_eq(p.read_str_raw()?, "text") } else { p.skip_value()? }
+                    } else if kn == 4 && std.json.key_eq(k, "text") {
+                        if p.peek_kind()? is .Str { val = p.read_str()? } else { p.skip_value()? }
+                    } else {
+                        p.skip_value()?
+                    }
+                }
+                if is_text { parts.push(val) }
             }
             std.text.join(parts, " ")
         }
-        _ => "",
+        _ => {
+            p.skip_value()?
+            ""
+        }
     }
 }
 

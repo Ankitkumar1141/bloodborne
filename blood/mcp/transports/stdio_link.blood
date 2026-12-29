@@ -241,18 +241,14 @@ priv fn deliver_buffered_lines(
     }
     loop {
         let view = stdout_buf.view_of()
-        let nl: Option<u64> = .None
-        for i in 0..view.len {
-            if view[i] == '\n' {
-                nl = .Some(i)
-                break
-            }
-        }
-        let .Some(pos) = nl else { break }
+        let pos = std.bytes.find_byte(view, 0, view.len, '\n')
+        if pos >= view.len { break }
         let line = std.text.trim(std.text.from_utf8_lossy(view[0..pos]))
-        let rest = std.bytes.Bytes.new()
-        if pos + 1 < view.len { rest.push_bytes(view[pos + 1..view.len]) }
-        stdout_buf = rest
+        if pos + 1 >= view.len {
+            stdout_buf.clear()
+        } else {
+            stdout_buf.consume(pos + 1)
+        }
         if line.is_empty() { continue }
         match on(line) {
             .Answered => { answered = true }

@@ -28,7 +28,7 @@ priv enum Pulled {
     Data,
     Quiet,
     Closed,
-    Broken,
+    Broken { detail: str },
 }
 
 // How long the other side has been silent, and the longest it may be; 0 is no limit.
@@ -86,23 +86,32 @@ priv fn unbracketed(host: str) -> str {
     if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
 }
 
+priv fn is_private_v4(addr: u32) -> bool {
+    let a = (addr >> 24) & 0xff
+    let b = (addr >> 16) & 0xff
+    a == 0 || a == 10 || (a == 100 && b >= 64 && b < 128) || a == 127
+        || (a == 169 && b == 254) || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168)
+}
+
+priv fn is_private_ip(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => is_private_v4(v4.addr),
+        .V6(v6) => {
+            if v6.hi == 0 && v6.lo <= 1 { return true }
+            if v6.hi == 0 && (v6.lo >> 32) == 0xffff {
+                return is_private_v4((v6.lo & 0xffff_ffff).to_u32())
+            }
+            let first = v6.hi >> 48
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 /// Whether `address` is on this machine or a private network.
 pub fn is_private_address(address: str) -> bool {
-    if address == "::1" { return true }
-    if address.contains(":") {
-        let low = lower(address)
-        return low.starts_with("fc") || low.starts_with("fd")
-    }
-    let parts = std.text.split(address, ".")
-    if parts.len() != 4 { return false }
-    let numbers: Vec<u64> = []
-    for part in parts {
-        let parsed: Option<u64> = try std.text.parse_u64(part)
-        let .Some(n) = parsed else { return false }
-        numbers.push(n)
-    }
-    let (a, b) = (numbers[0], numbers[1])
-    a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b < 32)
+    let bare = if address.contains("%") { address[..address.find("%") ?? address.len()].clone() } else { address.clone() }
+    let .Ok(ip) = try std.sys.IpAddr.parse(bare) else { return false }
+    is_private_ip(ip)
 }
 
 // Whether the URL itself points somewhere private.
@@ -127,9 +136,9 @@ priv fn native_connect(url: http.Url) -> Link
 priv fn dial(host: str, addresses: Vec<str>, port: u16, public_only: bool) -> std.os.Fd
     needs { std.sys.Net } fails { TransportError } {
     for address in addresses {
-        if public_only && is_private_address(address) { continue }
         let parsed = try std.sys.IpAddr.parse(address)
         let .Ok(ip) = parsed else { continue }
+        if public_only && is_private_ip(ip) { continue }
         let timeout = std.os.Timespec { sec: (CONNECT_MS / 1000).to_i64(), nsec: 0 }
         try {
             return std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .Some(timeout))?
@@ -180,8 +189,9 @@ priv fn close_link(move link: Link) needs { std.sys.Net, http.Tls } {
 priv fn exchange_over(link: Link, request: std.bytes.Bytes, idle_ms: u64, on: Received -> bool)
     -> Option<TransportError> needs { std.sys.Net, std.sys.Clock, http.Tls, wire.Abort } {
     try {
-        write_request(link, request)?
         let patience = Patience { limit_ms: idle_ms, since: std.sys.Clock.now() }
+        write_request(link, request, mut patience)?
+        patience.since = std.sys.Clock.now()
         read_response(link, mut patience, on)?
         .None
     } catch {
@@ -189,38 +199,91 @@ priv fn exchange_over(link: Link, request: std.bytes.Bytes, idle_ms: u64, on: Re
     }
 }
 
-priv fn write_request(link: Link, request: std.bytes.Bytes)
-    needs { std.sys.Net, http.Tls, wire.Abort } fails { TransportError } {
-    match link {
-        .Plain { fd } => {
-            try {
-                std.sys.Net.send(fd, request.view_of())?
-                // Reads must come back to check for abort.
-                std.sys.Net.set_nonblocking(fd, true)?
-            } catch {
-                std.sys.IoError { .. } => fail .Network { detail: "Lost the connection while sending" }
-            }
-        }
-        .Secure { stream } => write_secure(stream, request)?,
+priv fn check_patience(patience: Patience) needs { std.sys.Clock } fails { TransportError } {
+    let silent_ms = (std.sys.Clock.now() - patience.since) / 1_000_000
+    if patience.limit_ms > 0 && silent_ms >= patience.limit_ms {
+        fail .Network { detail: "No data for ${patience.limit_ms / 1000} seconds" }
     }
 }
 
-priv fn write_secure(stream: http.TlsStream, request: std.bytes.Bytes)
-    needs { http.Tls, wire.Abort } fails { TransportError } {
+priv fn io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .BrokenPipe => "broken pipe",
+        .TimedOut => "timed out",
+        .UnexpectedEof => "unexpected EOF",
+        .Denied => "permission denied",
+        .NotPermitted => "operation not permitted",
+        .Invalid => "invalid operation",
+        .Other { code } => "os error $code",
+        _ => "I/O error",
+    }
+}
+
+priv fn write_request(link: Link, request: std.bytes.Bytes, mut patience: Patience)
+    needs { std.sys.Net, std.sys.Clock, http.Tls, wire.Abort } fails { TransportError } {
+    match link {
+        .Plain { fd } => write_plain(fd, request, mut patience)?,
+        .Secure { stream } => write_secure(stream, request, mut patience)?,
+    }
+}
+
+priv fn write_plain(fd: std.os.Fd, request: std.bytes.Bytes, mut patience: Patience)
+    needs { std.sys.Net, std.sys.Clock, wire.Abort } fails { TransportError } {
+    try {
+        // Non-blocking so writes and reads both return to check abort and idle deadline.
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        e => fail .Network { detail: "Lost the connection while sending: ${io_detail(e.kind)}" }
+    }
+    let sent = 0u64
+    let total = request.len()
+    while sent < total {
+        if wire.Abort.requested() { fail .Aborted }
+        let waited = false
+        try {
+            let n = std.sys.Net.send_from(fd, request, sent)?
+            if n > 0 {
+                sent += n
+                patience.since = std.sys.Clock.now()
+            } else {
+                waited = true
+            }
+        } catch {
+            e => {
+                if !(e.kind is .WouldBlock) {
+                    fail .Network { detail: "Lost the connection while sending: ${io_detail(e.kind)}" }
+                }
+                waited = true
+            }
+        }
+        if waited {
+            check_patience(patience)?
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+}
+
+priv fn write_secure(stream: http.TlsStream, request: std.bytes.Bytes, mut patience: Patience)
+    needs { std.sys.Clock, http.Tls, wire.Abort } fails { TransportError } {
     let sent = 0u64
     let drained = false
     while !drained {
         if wire.Abort.requested() { fail .Aborted }
+        let waited = false
         try {
             // An empty write flushes what is still queued once everything has been accepted.
             let took = http.Tls.write_some_within(stream, request.view_range(sent, request.len()), .Some(POLL_NS))?
             if took is .Some(n) {
                 drained = sent == request.len()
                 sent += n
+                if n > 0 { patience.since = std.sys.Clock.now() } else if !drained { waited = true }
+            } else {
+                waited = true
             }
         } catch {
             e => fail .Network { detail: e.describe() }
         }
+        if waited { check_patience(patience)? }
     }
 }
 
@@ -235,7 +298,7 @@ priv fn pull(link: Link, mut into: std.bytes.Bytes) -> Pulled
                 into.push_bytes(bytes.view_of())
                 .Data
             } catch {
-                _ => .Broken
+                e => .Broken { detail: e.describe() }
             }
         }
         .Plain { fd } => {
@@ -244,7 +307,7 @@ priv fn pull(link: Link, mut into: std.bytes.Bytes) -> Pulled
                 .Data
             } catch {
                 e => {
-                    if !(e.kind is .WouldBlock) { return .Broken }
+                    if !(e.kind is .WouldBlock) { return .Broken { detail: io_detail(e.kind) } }
                     std.sys.Clock.sleep(std.time.millis(5))
                     .Quiet
                 }
@@ -264,13 +327,10 @@ priv fn more(link: Link, mut into: std.bytes.Bytes, mut patience: Patience) -> b
                 return true
             }
             .Closed => return false,
-            .Broken => fail .Network { detail: "Lost the connection" },
-            .Quiet => {
-                let silent_ms = (std.sys.Clock.now() - patience.since) / 1_000_000
-                if patience.limit_ms > 0 && silent_ms >= patience.limit_ms {
-                    fail .Network { detail: "No data for ${patience.limit_ms / 1000} seconds" }
-                }
-            }
+            .Broken { detail } => fail .Network {
+                detail: if detail.is_empty() { "Lost the connection" } else { "Lost the connection: $detail" }
+            },
+            .Quiet => check_patience(patience)?,
         }
     }
     false

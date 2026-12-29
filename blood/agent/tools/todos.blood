@@ -62,6 +62,8 @@ priv fn stored_todos(session: Session) -> Vec<wire.TodoItem> {
     let at = path.len()
     while at > 0 {
         at -= 1
+        // Todos are stored as `custom` entries, which load as `EntryKind.Other`.
+        if !(session.entries[path[at]].kind is .Other) { continue }
         if todos_in_entry(session.line(path[at])) is .Some(items) { return items.clone() }
     }
     []

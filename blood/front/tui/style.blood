@@ -95,8 +95,17 @@ pub fn bottom_edge(surface: Tok) -> Line { Line { edge: .Bottom { surface } } }
 /// The text of `source` from the content column on, on `bg` and beside `rail`.
 pub fn inset(source: Line, bg: Tok, rail: Tok) -> Line {
     let row = Line { bg, rail }
-    row.spans.push(Span { text: " ".repeat(CONTENT_COLUMN) })
+    row.spans.reserve(source.spans.len() + 1)
+    row.spans.push(Span { text: "  " })
     for span in source.spans { row.spans.push(span.clone()) }
+    row
+}
+
+priv fn inset_move(move source: Line, bg: Tok, rail: Tok) -> Line {
+    let row = Line { bg, rail }
+    row.spans.reserve(source.spans.len() + 1)
+    row.spans.push(Span { text: "  " })
+    for span in move source.spans { row.spans.push(move span) }
     row
 }
 

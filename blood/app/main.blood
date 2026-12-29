@@ -36,6 +36,7 @@ pub fn main() -> u8 needs {
         let out: str = a.messages.get_cloned(0) ?? ""
         return export_file(input, out, place)
     }
+    if a.list_models { return run_list_models(a, place) }
     // The picker draws on the terminal, so it gets the same services the interactive mode does.
     provide { std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         let chosen = try choose_session(mut a, place)
@@ -61,7 +62,9 @@ pub fn main() -> u8 needs {
     defer std.sync.Channel.release(move commands)
     let events: std.sync.Channel<wire.Event> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move events)
-    let setup = tool_setup(place, run.prepared.session.header.cwd, run.prepared.settings)
+    let active = run.active.clone()
+    let need_screen = active.contains("screenshot") || active.contains("keyboard")
+    let setup = tool_setup(place, run.prepared.session.header.cwd, run.prepared.settings, need_screen)
     let configured = try provider_config(a, place, run.prepared.settings, mut run.prepared.notices)
     let config = match move configured {
         .Ok(c) => c,
@@ -71,23 +74,22 @@ pub fn main() -> u8 needs {
         }
     }
     let all = config.catalog.models()
-    let active = run.active.clone()
-    let use_mcp = !a.no_mcp && !a.no_tools && !a.list_models
+    let use_mcp = !a.no_mcp && !a.no_tools
     let mcp_env = config.env.clone()
     let mcp_trusted = run.prepared.trust is .Yes
     let mcp_cwd = run.prepared.session.header.cwd.clone()
     let mcp_tmp = setup.tmp_dir.clone()
     // Curl carries HTTPS unless the environment opts in to Blood's own TLS.
     let native = ai.wants_native_transport(config.env)
+    let claude_program = std.sys.which(tools.CLAUDE_PROGRAM, .BinaryOnly)
+    let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
     let hand_off = tools.HandOffPrograms {
-        antigravity: agent_program(a, tools.ANTIGRAVITY_TOOL_NAME, tools.ANTIGRAVITY_PROGRAM),
-        claude: agent_program(a, tools.CLAUDE_TOOL_NAME, tools.CLAUDE_PROGRAM),
+        antigravity: if !a.offline && tool_enabled(a, tools.ANTIGRAVITY_TOOL_NAME) { agy_program.clone() } else { .None },
+        claude: if !a.offline && tool_enabled(a, tools.CLAUDE_TOOL_NAME) { claude_program.clone() } else { .None },
         copilot: agent_program(a, tools.COPILOT_TOOL_NAME, tools.COPILOT_PROGRAM),
         gemini: agent_program(a, tools.GEMINI_TOOL_NAME, tools.GEMINI_PROGRAM),
         codex: agent_program(a, tools.CODEX_TOOL_NAME, tools.CODEX_PROGRAM),
     }
-    let claude_program = std.sys.which(tools.CLAUDE_PROGRAM, .BinaryOnly)
-    let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
     let acp_settings = tools.resolve_acp_settings(run.prepared.settings.raw, run.prepared.settings.global)
     let models_store = std.path.join(place.agent_dir, "models-store.json")
     let agy_cache = std.path.join(place.agent_dir, "antigravity-models.json")
@@ -110,6 +112,49 @@ pub fn main() -> u8 needs {
             } { run_with_mcp(use_mcp, a, place, move run, all, desk, commands, events, mcp_cwd, mcp_trusted, mcp_env, mcp_tmp) }
         }
     }
+}
+
+// `--list-models` skips sessions, resources, desktop tools, MCP and engine setup.
+priv fn run_list_models(a: Args, place: Place) -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Clock, std.sys.Random } {
+    let notices = a.warnings.clone()
+    let loaded = try load_settings(sources_of(a, place), place.cwd, mut notices)
+    let settings = match loaded {
+        .Ok((s, _)) => s,
+        .Err(e) => {
+            complain(e.reason)
+            return 1
+        }
+    }
+    let configured = try provider_config(a, place, settings, mut notices)
+    let config = match move configured {
+        .Ok(c) => c,
+        .Err(e) => {
+            complain(e.reason)
+            return 1
+        }
+    }
+    let setup = tool_setup(place, place.cwd, settings, false)
+    let claude_program = std.sys.which(tools.CLAUDE_PROGRAM, .BinaryOnly)
+    let agy_program = std.sys.which(tools.ANTIGRAVITY_PROGRAM, .BinaryOnly)
+    let acp_settings = tools.resolve_acp_settings(settings.raw, settings.global)
+    let models_store = std.path.join(place.agent_dir, "models-store.json")
+    let agy_cache = std.path.join(place.agent_dir, "antigravity-models.json")
+    let models = if ai.wants_native_transport(config.env) {
+        provide { wire.Abort.Never, NativeByAddress, ai.Provider.Live(config), tools.Provider.Claude(setup, claude_program), tools.Provider.Antigravity(setup, agy_program, agy_cache), tools.Provider.Acp(setup, acp_settings, models_store) } {
+            wire.Provider.models()
+        }
+    } else {
+        provide { wire.Abort.Never, ai.Transport.Curl, ai.Provider.Live(config), tools.Provider.Claude(setup, claude_program), tools.Provider.Antigravity(setup, agy_program, agy_cache), tools.Provider.Acp(setup, acp_settings, models_store) } {
+            wire.Provider.models()
+        }
+    }
+    let lines = model_lines(models, a.model_search)
+    if lines.is_empty() { say("$NO_MODELS\n") } else {
+        let ink = ink_for(1)
+        say("${std.text.join(if ink.on { model_page(lines, ink) } else { lines }, "\n")}\n")
+    }
+    0
 }
 
 // The commands that start no engine of their own.

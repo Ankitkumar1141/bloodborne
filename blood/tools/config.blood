@@ -20,6 +20,8 @@ pub struct Setup {
     pub shell_env: Vec<str> = []
     /// Variables bash commands do not get. Hand-off agents do: they sign in with their own keys.
     pub hidden_from_bash: Vec<str> = []
+    /// Bloodborne's own secrets that hand-off agents must never inherit either.
+    pub hidden_from_hand_off: Vec<str> = []
     /// Shrink large images before they are sent to a model.
     pub resize_images: bool = true
     /// `BLOODBORNE_COMPACT=1`: while `blood` is on, leave the CLI tools it covers out of requests.

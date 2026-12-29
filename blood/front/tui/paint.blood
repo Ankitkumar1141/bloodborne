@@ -9,7 +9,7 @@ priv fn style_of(theme: Theme, color: Tok, row_bg: Tok, attr: u64) -> terminal.S
     if (attr & UNDERLINE) != 0 { bits |= terminal.ATTR_UNDERLINE.bits }
     if (attr & STRIKE) != 0 { bits |= terminal.ATTR_STRIKE.bits }
     if (attr & REVERSE) != 0 { bits |= terminal.ATTR_REVERSE.bits }
-    let bg: terminal.Color = if row_bg == .Plain { theme.page.clone() } else { theme.color(row_bg) }
+    let bg: terminal.Color = if row_bg == .Plain { theme.page } else { theme.color(row_bg) }
     terminal.Style { fg: theme.color(color), bg, attr: terminal.Attr { bits } }
 }
 
@@ -44,7 +44,7 @@ priv fn between(from: u64, to: u64, part: u64) -> u8 { ((from * (255 - part) + t
 // `part` of 255 of the way between two colors. A color of the terminal's own palette has no known
 // channels to mix, so it changes over halfway.
 priv fn breathe(from: terminal.Color, to: terminal.Color, part: u64) -> terminal.Color {
-    let nearest = if part < 128 { from.clone() } else { to.clone() }
+    let nearest = if part < 128 { from } else { to }
     let .Some(a) = rgb_parts(from) else { return nearest }
     let .Some(b) = rgb_parts(to) else { return nearest }
     .Rgb { r: between(a.0, b.0, part), g: between(a.1, b.1, part), b: between(a.2, b.2, part) }
@@ -61,6 +61,9 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, no
     let right = margin + inner
     let page = style_of(theme, .Plain, .Plain, 0)
     let part = breath(now_ms)
+    let left_pad: str = if margin > 0 { " ".repeat(margin) } else { "" }
+    let right_pad: str = if right < full { " ".repeat(full - right) } else { "" }
+    let fill_pad: str = if inner > 0 { " ".repeat(inner) } else { "" }
     for row in 0..frame.rows.len() {
         let bg = frame.rows[row].bg
         let half: str = match frame.rows[row].edge {
@@ -75,11 +78,11 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, no
             }
         }
         if margin > 0 {
-            let _ = terminal.put_str_clipped(mut grid, 0, row, margin, " ".repeat(margin), page)
+            let _ = terminal.put_str_clipped(mut grid, 0, row, margin, left_pad, page)
         }
         if soft && !half.is_empty() && theme.color(bg) != .Default {
             let _ = terminal.put_str_clipped(mut grid, margin, row, inner, half.repeat(inner), style_of(theme, bg, .Plain, 0))
-            if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, " ".repeat(full - right), page) }
+            if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, right_pad, page) }
             continue
         }
         let column: u64 = margin
@@ -94,13 +97,19 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, no
             }
             if span.live && span.mark == .None { style.fg = breathe(theme.color(span.color), theme.color(live_alt(span.color)), part) }
             // Nothing with a control or escape byte reaches the grid, whatever built the row.
-            let text = if terminal.has_term_hazard(span.text) { safe_one(span.text) } else { span.text.clone() }
-            column = terminal.put_str_clipped(mut grid, column, row, right - column, text, style)
+            if terminal.has_term_hazard(span.text) {
+                column = terminal.put_str_clipped(mut grid, column, row, right - column, safe_one(span.text), style)
+            } else {
+                column = terminal.put_str_clipped(mut grid, column, row, right - column, span.text, style)
+            }
         }
         // To the end of the content in its background, then the page on both sides.
-        let rest = style_of(theme, .Plain, bg, 0)
-        while column < right { column = terminal.put_str(mut grid, column, row, " ", rest) }
-        if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, " ".repeat(full - right), page) }
+        if column < right {
+            let rest = style_of(theme, .Plain, bg, 0)
+            let gap = right - column
+            let _ = terminal.put_str_clipped(mut grid, column, row, gap, fill_pad[..gap], rest)
+        }
+        if right < full { let _ = terminal.put_str_clipped(mut grid, right, row, full - right, right_pad, page) }
         let rail = frame.rows[row].rail
         if rail != .Plain && inner > 0 {
             let _ = terminal.put_str(mut grid, margin, row, RAIL, style_of(theme, rail, bg, 0))

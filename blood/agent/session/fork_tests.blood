@@ -76,3 +76,26 @@ test "fast session_info matches full read across tool results, renames, images, 
         }
     }
 }
+
+test "fast session_info handles content before role for toolResult and user messages" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let dir = session_dir("/a", "/work")
+        std.sys.Fs.make_dir_all(dir)?
+        let lines = [
+            F_HEAD,
+            r#"{"type":"message","id":"u1","timestamp":"2024-12-03T14:00:01.000Z","message":{"content":[{"type":"text","text":"First prompt"}],"timestamp":1733234401000,"role":"user"}}"#,
+            r#"{"type":"message","id":"t1","parentId":"u1","timestamp":"2024-12-03T14:00:02.000Z","message":{"content":[{"type":"text","text":"REVERSED_TOOL_BODY"}],"isError":false,"timestamp":1733234402000,"toolCallId":"c1","toolName":"read","role":"toolResult"}}"#,
+        ]
+        let path = "$dir/reversed.jsonl"
+        std.sys.write_text(path, "${std.text.join(lines.to_vec(), "\n")}\n")?
+        let fast = session_info(path)
+        assert fast is .Some(_)
+        if fast is .Some(info) {
+            assert info.messages == 2
+            assert info.first_prompt == "First prompt"
+            assert info.text == "First prompt"
+            assert !info.text.contains("REVERSED_TOOL_BODY")
+            assert info.modified_ms == 1733234401000
+        }
+    }
+}

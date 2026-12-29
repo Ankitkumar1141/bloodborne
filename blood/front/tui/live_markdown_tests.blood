@@ -74,3 +74,14 @@ test "a text that is not a continuation is refused" {
     assert live.next("one\n\ntwo\n\nthree") is .Some(_)
     assert live.next("other\n\ntwo\n\nthree") is .None
 }
+
+test "mixing next_appended then next falls back cleanly" {
+    let live = LiveMarkdown.new(.Text)
+    assert live.next_appended("one\n\ntwo\n\nthree") is .Some(_)
+    assert live.next("other\n\ntwo\n\nthree") is .None
+
+    let mixed = LiveMarkdown.new(.Text)
+    assert mixed.next("one\n\ntwo\n\nthree") is .Some(_)
+    assert mixed.next_appended("one\n\ntwo\n\nthree\n\nfour") is .Some(_)
+    assert mixed.next("one\n\nCHANGED\n\nthree\n\nfour") is .None
+}

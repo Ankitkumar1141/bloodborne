@@ -248,7 +248,7 @@ test "a search without results says why" {
 test "broken markup takes time in proportion to its length" {
     // Each of these made of half-open pieces would take minutes if every piece scanned to the end.
     for piece in ["<a href=\"", "<!--", "<script>", "&#", "<", "<a x='"] {
-        let _ = html_text(piece.repeat(200_000))
+        assert !html_text(piece.repeat(200_000)).contains("<script>")
     }
-    let _ = search_hits("class=\"result__a\"".repeat(50_000), 10)
+    assert search_hits("class=\"result__a\"".repeat(50_000), 10).is_empty()
 }

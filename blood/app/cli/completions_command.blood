@@ -75,7 +75,7 @@ _bloodborne() {
             return 0
             ;;
         serve)
-            opts="$opts --host --port --token"
+            opts="$opts --host --port --token --allow-remote"
             ;;
         attach)
             opts="--token -p --print --mode --verbose --use-theme --tui-mode --agent-dir --offline -h --help -v --version"
@@ -206,6 +206,7 @@ _bloodborne() {
         '--host[Server bind host]:host:' \
         '--port[Server listen port]:port:' \
         '--token[Server auth token]:token:' \
+        '--allow-remote[Allow a non-loopback bind without a token]' \
         '(-h --help)'{-h,--help}'[Show help]' \
         '(-v --version)'{-v,--version}'[Show version]' \
         '*:files:_files'
@@ -273,6 +274,7 @@ complete -c bloodborne -l agent-dir -r -a "(__fish_complete_directories)" -d "Ag
 complete -c bloodborne -n "__fish_seen_subcommand_from serve" -l host -x -d "Bind host"
 complete -c bloodborne -n "__fish_seen_subcommand_from serve" -l port -x -d "Listen port"
 complete -c bloodborne -n "__fish_seen_subcommand_from serve attach" -l token -x -d "Bearer token"
+complete -c bloodborne -n "__fish_seen_subcommand_from serve" -l allow-remote -d "Allow a non-loopback bind without a token"
 complete -c bloodborne -s h -l help -d "Show help"
 complete -c bloodborne -s v -l version -d "Show version"
 "#

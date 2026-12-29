@@ -64,6 +64,8 @@ pub struct Args {
     /// 0 picks a free port.
     pub serve_port: u16 = 4096
     pub serve_token: Option<str> = .None
+    /// Allow a non-loopback `serve` host without a token.
+    pub allow_remote: bool = false
     /// Talk to the agent of a running `serve` instead of one of our own.
     pub attach_url: Option<str> = .None
     pub attach_token: Option<str> = .None
@@ -206,6 +208,10 @@ priv fn Args.flag(mut a: Args, word: str) -> bool {
         "--plan" => { a.agent_mode = .Plan }
         "--ask" => { a.agent_mode = .Ask }
         "--no-extensions" | "-ne" => {}
+        "--allow-remote" => {
+            if !a.serve { return false }
+            a.allow_remote = true
+        }
         _ => return false,
     }
     true
@@ -349,7 +355,8 @@ Commands:
   serve                          Serve the agent over HTTP, with a web page, on 127.0.0.1:4096.
                                  --host <address> and --port <n> change that, and port 0 picks a
                                  free one; --token <secret> (or BLOODBORNE_SERVER_TOKEN)
-                                 is asked of every client
+                                 is asked of every client. A non-loopback --host needs a token,
+                                 unless --allow-remote is given
   attach <url>                   Talk to a running serve from this terminal. Takes --token <secret>,
                                  and prompts like the plain command
   claude-go                      Run Claude Code on your OpenCode Go plan. Everything after it goes

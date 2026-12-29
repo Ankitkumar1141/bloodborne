@@ -69,7 +69,14 @@ priv fn glob_pattern(glob: str) -> str {
     let i: u64 = 0
     let depth: u64 = 0
     while i < glob.len() {
-        let c = glob[i..i + 1].clone()
+        let b = glob.byte(i)
+        if b >= 128 {
+            let next = i + 1
+            while next < glob.len() && (glob.byte(next) & 0xC0u8) == 0x80u8 { next += 1 }
+            out.push(glob[i..next])
+            i = next
+            continue
+        }
         if glob[i..glob.len()].starts_with("**/") {
             out.push("(?:.*/)?")
             i += 3
@@ -80,6 +87,7 @@ priv fn glob_pattern(glob: str) -> str {
             i += 2
             continue
         }
+        let c = glob[i..i + 1].clone()
         match c {
             "*" => out.push("[^/]*"),
             "?" => out.push("[^/]"),
@@ -96,9 +104,8 @@ priv fn glob_pattern(glob: str) -> str {
             "," => out.push(if depth > 0 { "|" } else { "," }),
             "[" | "]" | "-" | "/" | "_" => out.push(c),
             _ => {
-                let b = glob.byte(i)
-                // Punctuation is literal. Letters, digits and bytes above ASCII never need an escape.
-                if b < 128 && !alnum(b) { out.push("\\") }
+                // Punctuation is literal. Letters and digits never need an escape.
+                if !alnum(b) { out.push("\\") }
                 out.push(c)
             }
         }

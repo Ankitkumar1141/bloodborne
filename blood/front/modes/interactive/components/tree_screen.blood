@@ -296,8 +296,9 @@ priv fn walk_tree(
         })
     }
     let child_depth = if shown { depth + 1 } else { depth }
+    let child_lead = if shown { next_lead } else { lead.clone() }
     for k in 0..kids.len() {
-        walk_tree(entries, children, leaf, filter, needle, kids[k], if shown { next_lead.clone() } else { lead.clone() }, child_depth, k + 1 == kids.len(), mut out)
+        walk_tree(entries, children, leaf, filter, needle, kids[k], child_lead, child_depth, k + 1 == kids.len(), mut out)
     }
 }
 

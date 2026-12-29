@@ -18,6 +18,7 @@ priv struct State {
     used: u64 = 0
     /// Commands that arrived during a run and wait for it to end.
     later: Vec<wire.Command> = []
+    later_at: u64 = 0
     script: Script
 }
 
@@ -60,9 +61,9 @@ priv fn aborted(commands: std.sync.Channel<wire.Command>, events: std.sync.Chann
                 send_queue(events, state)
             }
             .ClearQueue => {
-                send(events, .Dequeued { steering: state.steering.clone(), follow_up: state.follow_up.clone() })
-                state.steering = []
-                state.follow_up = []
+                let steering = std.mem.take(mut state.steering)
+                let follow_up = std.mem.take(mut state.follow_up)
+                send(events, .Dequeued { steering, follow_up })
                 send_queue(events, state)
             }
             _ => state.later.push(command.clone()),
@@ -166,10 +167,14 @@ priv fn engine(commands: std.sync.Channel<wire.Command>, events: std.sync.Channe
     send(events, .Status(status(state)))
     send(events, .SlashCommands([wire.SlashCommand { name: "skill:review", description: "Review the change" }]))
     loop {
-        let command: wire.Command = if state.later.is_empty() {
+        let command: wire.Command = if state.later_at >= state.later.len() {
+            state.later.clear()
+            state.later_at = 0
             commands.recv() catch { std.sync.ChannelClosed => .Quit }
         } else {
-            state.later.remove(0) catch { std.NotFound { .. } => .Quit }
+            let next = state.later[state.later_at].clone()
+            state.later_at += 1
+            next
         }
         match command {
             .Prompt { text, images: _ } => run_prompt(commands, events, mut state, text),

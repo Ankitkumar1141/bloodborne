@@ -64,6 +64,8 @@ test "the flag wins over auth.json, then models.json, then the environment" {
         assert key_of("groq", unset, bare) == "Failed to resolve API key for provider \"groq\" from environment variable: NOPE"
         let login = Credentials { env: env.clone(), stored: settings(r#"{"groq":{"type":"oauth","access":"a","refresh":"r","expires":1}}"#) }
         assert key_of("groq", ProviderSetup {}, login) == "This build has no sign-in for this provider. Set an API key (groq)."
+        let ultra_override = Credentials { env: env.clone(), override_key: "sk-key" }
+        assert key_of("google-ai-ultra", ProviderSetup {}, ultra_override).contains("google-ai-ultra does not accept an API key")
     }
 }
 

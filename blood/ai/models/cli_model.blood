@@ -172,41 +172,60 @@ priv fn warn_ambiguous(mut out: Scope, pattern: str, models: Vec<wire.Model>, ca
 
 /// Shell-style matching where `*` and `?` stop at "/", `**` crosses it and `[..]` is a set.
 pub fn glob_matches(pattern: str, text: str) -> bool {
-    if pattern.is_empty() { return text.is_empty() }
-    let c = pattern.byte(0)
-    if c == '*' {
-        let deep = pattern.len() > 1 && pattern.byte(1) == '*'
-        let skipped = if deep { 2u64 } else { 1u64 }
-        let rest = pattern[skipped..].clone()
-        for skip in 0..text.len() + 1 {
-            if glob_matches(rest, text[skip..].clone()) { return true }
-            if skip < text.len() && text.byte(skip) == '/' && !deep { return false }
+    let pat: Vec<std.text.Char> = []
+    for c in std.text.chars(pattern) { pat.push(c) }
+    let txt: Vec<std.text.Char> = []
+    for c in std.text.chars(text) { txt.push(c) }
+    let p_len = pat.len()
+    let t_len = txt.len()
+    let prev: Vec<bool> = Vec.filled(t_len + 1, false)
+    let cur: Vec<bool> = Vec.filled(t_len + 1, false)
+    prev[0] = true
+    let pi: u64 = 0
+    while pi < p_len {
+        let c = pat[pi]
+        if c == '*' {
+            let deep = pi + 1 < p_len && pat[pi + 1] == '*'
+            pi += if deep { 2 } else { 1 }
+            cur[0] = prev[0]
+            for j in 1..t_len + 1 {
+                cur[j] = prev[j] || (cur[j - 1] && (deep || txt[j - 1] != '/'))
+            }
+        } else if c == '?' {
+            pi += 1
+            cur[0] = false
+            for j in 1..t_len + 1 { cur[j] = prev[j - 1] && txt[j - 1] != '/' }
+        } else if c == '[' && find_bracket_end(pat, pi + 1) is .Some(end) {
+            cur[0] = false
+            for j in 1..t_len + 1 { cur[j] = prev[j - 1] && in_set(pat, pi + 1, end, txt[j - 1]) }
+            pi = end + 1
+        } else {
+            pi += 1
+            cur[0] = false
+            for j in 1..t_len + 1 { cur[j] = prev[j - 1] && txt[j - 1] == c }
         }
-        return false
+        for j in 0..t_len + 1 { prev[j] = cur[j] }
     }
-    if text.is_empty() { return false }
-    let first = text.byte(0)
-    if c == '?' { return first != '/' && glob_matches(pattern[1..].clone(), text[1..].clone()) }
-    if c == '[' {
-        let found: Option<u64> = try pattern[1..].find("]")
-        if found is .Some(end) && end > 0 {
-            if !in_set(pattern[1..end + 1].clone(), first) { return false }
-            return glob_matches(pattern[end + 2..].clone(), text[1..].clone())
-        }
-    }
-    c == first && glob_matches(pattern[1..].clone(), text[1..].clone())
+    prev[t_len]
 }
 
-priv fn in_set(set: str, c: u8) -> bool {
-    let negated = set.byte(0) == '!' || set.byte(0) == '^'
-    let i = if negated { 1u64 } else { 0u64 }
+priv fn find_bracket_end(pat: Vec<std.text.Char>, from: u64) -> Option<u64> {
+    for i in from..pat.len() {
+        if pat[i] == ']' { return if i > from { .Some(i) } else { .None } }
+    }
+    .None
+}
+
+priv fn in_set(pat: Vec<std.text.Char>, from: u64, to: u64, c: std.text.Char) -> bool {
+    let negated = pat[from] == '!' || pat[from] == '^'
+    let i = if negated { from + 1 } else { from }
     let hit = false
-    while i < set.len() {
-        if i + 2 < set.len() && set.byte(i + 1) == '-' {
-            if c >= set.byte(i) && c <= set.byte(i + 2) { hit = true }
+    while i < to {
+        if i + 2 < to && pat[i + 1] == '-' {
+            if c >= pat[i] && c <= pat[i + 2] { hit = true }
             i += 3
         } else {
-            if set.byte(i) == c { hit = true }
+            if pat[i] == c { hit = true }
             i += 1
         }
     }

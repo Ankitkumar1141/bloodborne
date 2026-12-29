@@ -61,7 +61,7 @@ priv fn SkillSet.add_dir_with(mut set: SkillSet, dir: str, top: bool, root: str,
         let rel = rel_path(root, path)
         if is_ignored(active, rel, is_directory) { continue }
         if is_directory {
-            set.add_dir_with(path, false, root, active.clone())
+            set.add_dir_with(path, false, root, active)
         } else if top && e.name.ends_with(".md") && is_file(path) {
             set.add_file(path)
         }

@@ -208,7 +208,8 @@ priv fn put_block(mut w: std.json.Writer, b: Block) {
 
 // Models can stop halfway through writing arguments, so raw JSON is checked before it is embedded.
 priv fn put_raw(mut w: std.json.Writer, name: str, json: str, fallback: str) {
-    let valid = (try std.json.Value.parse(json)).is_ok()
+    let p = std.json.Pull.new(json)
+    let valid = (try p.skip_value()).is_ok() && p.at_end()
     w.key(name)
     try { w.raw(if valid { json } else { fallback })? } catch { std.json.Bad { .. } => w.null() }
 }
@@ -240,142 +241,406 @@ priv fn put_money(mut w: std.json.Writer, name: str, v: f64) {
 /// Reads a message of any role `Message` has. Other roles, such as `custom`, fail, so the caller can keep
 /// the original line. Fields `Message` has no place for are dropped.
 pub fn message_from_json(text: [u8]) -> Message fails { std.json.Bad } {
-    let c = std.json.Cursor.new(text)
-    let role = c.field("role")?.as_str()?
-    let at_ms = millis(c)?
-    if role == "user" { return .User { content: blocks_from(c)?, at_ms } }
-    if role == "assistant" { return .Assistant(assistant_from(c, at_ms)?) }
-    if role == "toolResult" {
-        return .ToolResult(ToolResult {
-            call_id: c.field("toolCallId")?.as_str()?,
-            tool: c.field("toolName")?.as_str()?,
-            content: blocks_from(c)?,
-            details: raw_or(c, "details", "null")?,
-            is_error: c.bool_or("isError", false)?,
-            at_ms,
+    let p = std.json.Pull.new(text)
+    message_from_pull(mut p)?
+}
+
+/// Single-pass streaming decoder for a message JSON object. Always consumes the entire valid JSON
+/// object before reporting an unknown role or missing required field.
+pub fn message_from_pull(mut p: std.json.Pull) -> Message fails { std.json.Bad } {
+    p.enter_object()?
+    let role: str = ""
+    let at_ms: u64 = 0
+    let content: Vec<Block> = []
+    let api: str = ""
+    let provider: str = ""
+    let model: str = ""
+    let response_model: Option<str> = .None
+    let response_id: Option<str> = .None
+    let provider_thinking: Option<str> = .None
+    let thinking: Option<Thinking> = .None
+    let raw_stop: Option<str> = .None
+    let usage = Usage {}
+    let stop: StopReason = .Stop
+    let error: Option<str> = .None
+    let call_id: Option<str> = .None
+    let tool: Option<str> = .None
+    let details: str = "null"
+    let is_error: bool = false
+    let command: str = ""
+    let output: str = ""
+    let exit_code: Option<i64> = .None
+    let cancelled: bool = false
+    let truncated: bool = false
+    let full_output_path: Option<str> = .None
+    let hidden: bool = false
+    let summary: str = ""
+    let tokens_before: u64 = 0
+    let from_id: str = ""
+    let sections: Vec<str> = []
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 3 && std.json.key_eq(key, "api") {
+            api = pull_str_or(mut p, "")?
+        } else if n == 4 && std.json.key_eq(key, "role") {
+            if p.peek_kind()? is .Str { role = p.read_str()? } else { p.skip_value()? }
+        } else if n == 5 {
+            if std.json.key_eq(key, "model") {
+                model = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "usage") {
+                usage = usage_from_pull(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 6 {
+            if std.json.key_eq(key, "output") {
+                output = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "fromId") {
+                from_id = pull_str_or(mut p, "")?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 7 {
+            if std.json.key_eq(key, "content") {
+                content = blocks_from_pull(mut p)?
+            } else if std.json.key_eq(key, "isError") {
+                is_error = pull_bool_or(mut p, false)?
+            } else if std.json.key_eq(key, "details") {
+                details = pull_raw_or(mut p, "null")?
+            } else if std.json.key_eq(key, "command") {
+                command = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "summary") {
+                summary = pull_str_or(mut p, "")?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 8 {
+            if std.json.key_eq(key, "provider") {
+                provider = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "toolName") {
+                tool = pull_opt_str(mut p)?
+            } else if std.json.key_eq(key, "exitCode") {
+                exit_code = pull_opt_i64(mut p)?
+            } else if std.json.key_eq(key, "sections") {
+                sections = pull_sections(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 9 {
+            if std.json.key_eq(key, "timestamp") {
+                at_ms = pull_f64_or(mut p, 0.0)?.to_u64()
+            } else if std.json.key_eq(key, "cancelled") {
+                cancelled = pull_bool_or(mut p, false)?
+            } else if std.json.key_eq(key, "truncated") {
+                truncated = pull_bool_or(mut p, false)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 10 {
+            if std.json.key_eq(key, "stopReason") {
+                stop = stop_from(pull_str_or(mut p, "stop")?)
+            } else if std.json.key_eq(key, "toolCallId") {
+                call_id = pull_opt_str(mut p)?
+            } else if std.json.key_eq(key, "responseId") {
+                response_id = pull_opt_str(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 12 {
+            if std.json.key_eq(key, "errorMessage") {
+                error = pull_opt_str(mut p)?
+            } else if std.json.key_eq(key, "tokensBefore") {
+                tokens_before = pull_u64_or(mut p, 0)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 13 {
+            if std.json.key_eq(key, "responseModel") {
+                response_model = pull_opt_str(mut p)?
+            } else if std.json.key_eq(key, "thinkingLevel") {
+                thinking = thinking_from(pull_str_or(mut p, "")?)
+            } else if std.json.key_eq(key, "rawStopReason") {
+                raw_stop = pull_opt_str(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 14 && std.json.key_eq(key, "fullOutputPath") {
+            full_output_path = pull_opt_str(mut p)?
+        } else if n == 18 && std.json.key_eq(key, "excludeFromContext") {
+            hidden = pull_bool_or(mut p, false)?
+        } else if n == 21 && std.json.key_eq(key, "providerThinkingLevel") {
+            provider_thinking = pull_opt_str(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if role == "user" { return .User { content, at_ms } }
+    if role == "assistant" {
+        return .Assistant(AssistantMessage {
+            content, api, provider, model, response_model, response_id, provider_thinking,
+            thinking, raw_stop, usage, stop, error, at_ms,
         })
     }
-    if role == "system" { return .System { text: system_text(c)?, at_ms } }
+    if role == "toolResult" {
+        let .Some(cid) = call_id else {
+            fail std.json.Bad { at: 0, field: .Some("toolCallId"), expected: "string", found: .Missing }
+        }
+        let .Some(tname) = tool else {
+            fail std.json.Bad { at: 0, field: .Some("toolName"), expected: "string", found: .Missing }
+        }
+        return .ToolResult(ToolResult { call_id: cid, tool: tname, content, details, is_error, at_ms })
+    }
+    if role == "system" {
+        let parts: Vec<str> = []
+        for b in content {
+            if b is .Text { text, .. } && !text.is_empty() { parts.push(text.clone()) }
+        }
+        for s in sections { parts.push(s.clone()) }
+        return .System { text: std.text.join(parts, "\n\n"), at_ms }
+    }
     if role == "bashExecution" {
-        return .Shell(ShellRun {
-            command: c.str_or("command", "")?,
-            output: c.str_or("output", "")?,
-            exit_code: c.opt_i64("exitCode")?,
-            cancelled: c.bool_or("cancelled", false)?,
-            truncated: c.bool_or("truncated", false)?,
-            full_output_path: c.opt_str("fullOutputPath")?,
-            hidden: c.bool_or("excludeFromContext", false)?,
-            at_ms,
-        })
+        return .Shell(ShellRun { command, output, exit_code, cancelled, truncated, full_output_path, hidden, at_ms })
     }
     if role == "compactionSummary" {
-        return .Summary(Summary { kind: .Compaction, text: c.str_or("summary", "")?, tokens_before: c.u64_or("tokensBefore", 0)?, at_ms })
+        return .Summary(Summary { kind: .Compaction, text: summary, tokens_before, at_ms })
     }
     if role == "branchSummary" {
-        return .Summary(Summary { kind: .Branch, text: c.str_or("summary", "")?, from_id: c.str_or("fromId", "")?, at_ms })
+        return .Summary(Summary { kind: .Branch, text: summary, from_id, at_ms })
     }
     fail std.json.Bad { at: 0, field: .Some("role"), expected: "a known message role", found: .Str }
 }
 
-priv fn assistant_from(c: std.json.Cursor, at_ms: u64) -> AssistantMessage fails { std.json.Bad } {
-    AssistantMessage {
-        content: blocks_from(c)?,
-        api: c.str_or("api", "")?,
-        provider: c.str_or("provider", "")?,
-        model: c.str_or("model", "")?,
-        response_model: c.opt_str("responseModel")?,
-        response_id: c.opt_str("responseId")?,
-        provider_thinking: c.opt_str("providerThinkingLevel")?,
-        thinking: thinking_from(c.str_or("thinkingLevel", "")?),
-        raw_stop: c.opt_str("rawStopReason")?,
-        usage: usage_from(c)?,
-        stop: stop_from(c.str_or("stopReason", "stop")?),
-        error: c.opt_str("errorMessage")?,
-        at_ms,
+/// Reads a `content` value from a streaming Pull parser: a string, an array of blocks, or null.
+pub fn blocks_from_pull(mut p: std.json.Pull) -> Vec<Block> fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => {
+            p.read_null()?
+            []
+        }
+        .Str => [.Text { text: p.read_str()? }],
+        .Array => {
+            p.enter_array()?
+            // Most messages have one block, and a long session keeps very many of them.
+            let out: Vec<Block> = Vec.with_capacity(1)
+            while p.next_elem_kind()? is .Some(_) {
+                if block_from_pull(mut p)? is .Some(b) { out.push(b) }
+            }
+            out
+        }
+        _ => {
+            p.skip_value()?
+            []
+        }
     }
 }
 
-// Timestamps are JavaScript numbers, so a fraction is legal.
-priv fn millis(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
-    c.f64_or("timestamp", 0.0)?.to_u64()
-}
-
-priv fn raw_or(c: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad } {
-    let .Some(v) = c.opt_field(key)? else { return fallback.clone() }
-    std.text.from_utf8_lossy(v.raw()?)
-}
-
-// Content is either a plain string or an array of blocks.
-priv fn blocks_from(c: std.json.Cursor) -> Vec<Block> fails { std.json.Bad } {
-    let .Some(v) = c.opt_field("content")? else { return [] }
-    if v.kind()? is .Str { return [.Text { text: v.as_str()? }] }
-    // Most messages have one block, and a long session keeps very many of them.
-    let out: Vec<Block> = Vec.with_capacity(1)
-    while v.next_elem()? is .Some(e) {
-        if block_from(e)? is .Some(b) { out.push(b) }
+priv fn block_from_pull(mut p: std.json.Pull) -> Option<Block> fails { std.json.Bad } {
+    p.enter_object()?
+    let kind: str = ""
+    let text: str = ""
+    let text_sig: Option<str> = .None
+    let thinking: str = ""
+    let thinking_sig: Option<str> = .None
+    let redacted: bool = false
+    let data: str = ""
+    let mime: str = ""
+    let id: Option<str> = .None
+    let name: Option<str> = .None
+    let args: str = "{}"
+    let thought_sig: Option<str> = .None
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 2 && std.json.key_eq(key, "id") {
+            id = pull_opt_str(mut p)?
+        } else if n == 4 {
+            if std.json.key_eq(key, "type") {
+                if p.peek_kind()? is .Str { kind = p.read_str()? } else { p.skip_value()? }
+            } else if std.json.key_eq(key, "text") {
+                text = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "data") {
+                data = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "name") {
+                name = pull_opt_str(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 8 {
+            if std.json.key_eq(key, "thinking") {
+                thinking = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "mimeType") {
+                mime = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "redacted") {
+                redacted = pull_bool_or(mut p, false)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 9 && std.json.key_eq(key, "arguments") {
+            args = pull_raw_or(mut p, "{}")?
+        } else if n == 13 && std.json.key_eq(key, "textSignature") {
+            text_sig = pull_opt_str(mut p)?
+        } else if n == 16 && std.json.key_eq(key, "thoughtSignature") {
+            thought_sig = pull_opt_str(mut p)?
+        } else if n == 17 && std.json.key_eq(key, "thinkingSignature") {
+            thinking_sig = pull_opt_str(mut p)?
+        } else {
+            p.skip_value()?
+        }
     }
-    out
-}
-
-priv fn block_from(c: std.json.Cursor) -> Option<Block> fails { std.json.Bad } {
-    let kind = c.field("type")?.as_str()?
-    if kind == "text" {
-        return .Some(.Text { text: c.str_or("text", "")?, signature: c.opt_str("textSignature")? })
-    }
-    if kind == "thinking" {
-        return .Some(.Thinking {
-            text: c.str_or("thinking", "")?,
-            signature: c.opt_str("thinkingSignature")?,
-            redacted: c.bool_or("redacted", false)?,
-        })
-    }
-    if kind == "image" {
-        return .Some(.Image { data: c.str_or("data", "")?, mime: c.str_or("mimeType", "")? })
-    }
+    if kind == "text" { return .Some(.Text { text, signature: text_sig }) }
+    if kind == "thinking" { return .Some(.Thinking { text: thinking, signature: thinking_sig, redacted }) }
+    if kind == "image" { return .Some(.Image { data, mime }) }
     if kind == "toolCall" {
-        return .Some(.Call(ToolCall {
-            id: c.field("id")?.as_str()?,
-            name: c.field("name")?.as_str()?,
-            args: raw_or(c, "arguments", "{}")?,
-            thought_signature: c.opt_str("thoughtSignature")?,
-        }))
+        let .Some(cid) = id else {
+            fail std.json.Bad { at: 0, field: .Some("id"), expected: "string", found: .Missing }
+        }
+        let .Some(cname) = name else {
+            fail std.json.Bad { at: 0, field: .Some("name"), expected: "string", found: .Missing }
+        }
+        return .Some(.Call(ToolCall { id: cid, name: cname, args, thought_signature: thought_sig }))
     }
     .None
 }
 
-priv fn usage_from(c: std.json.Cursor) -> Usage fails { std.json.Bad } {
-    let .Some(u) = c.opt_field("usage")? else { return Usage {} }
-    let out = Usage {
-        input: u.u64_or("input", 0)?,
-        output: u.u64_or("output", 0)?,
-        cache_read: u.u64_or("cacheRead", 0)?,
-        cache_write: u.u64_or("cacheWrite", 0)?,
-        total: u.u64_or("totalTokens", 0)?,
-        cache_write_1h: u.opt_u64("cacheWrite1h")?,
-        reasoning: u.opt_u64("reasoning")?,
+priv fn usage_from_pull(mut p: std.json.Pull) -> Usage fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+        return Usage {}
     }
-    let .Some(k) = u.opt_field("cost")? else { return out }
-    out.cost = Cost {
-        input: k.f64_or("input", 0.0)?,
-        output: k.f64_or("output", 0.0)?,
-        cache_read: k.f64_or("cacheRead", 0.0)?,
-        cache_write: k.f64_or("cacheWrite", 0.0)?,
-        total: k.f64_or("total", 0.0)?,
+    p.enter_object()?
+    let out = Usage {}
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 4 && std.json.key_eq(key, "cost") {
+            out.cost = cost_from_pull(mut p)?
+        } else if n == 5 && std.json.key_eq(key, "input") {
+            out.input = pull_u64_or(mut p, 0)?
+        } else if n == 6 && std.json.key_eq(key, "output") {
+            out.output = pull_u64_or(mut p, 0)?
+        } else if n == 9 {
+            if std.json.key_eq(key, "cacheRead") {
+                out.cache_read = pull_u64_or(mut p, 0)?
+            } else if std.json.key_eq(key, "reasoning") {
+                out.reasoning = pull_opt_u64(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 10 && std.json.key_eq(key, "cacheWrite") {
+            out.cache_write = pull_u64_or(mut p, 0)?
+        } else if n == 11 && std.json.key_eq(key, "totalTokens") {
+            out.total = pull_u64_or(mut p, 0)?
+        } else if n == 12 && std.json.key_eq(key, "cacheWrite1h") {
+            out.cache_write_1h = pull_opt_u64(mut p)?
+        } else {
+            p.skip_value()?
+        }
     }
     out
 }
 
-// The prompt a system message carries: its content, then every section that was not removed.
-priv fn system_text(c: std.json.Cursor) -> str fails { std.json.Bad } {
-    let parts: Vec<str> = []
-    for b in blocks_from(c)? {
-        if b is .Text { text, .. } && !text.is_empty() { parts.push(text.clone()) }
+priv fn cost_from_pull(mut p: std.json.Pull) -> Cost fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+        return Cost {}
     }
-    if c.opt_field("sections")? is .Some(s) {
-        let fields = s
-        while fields.next_field()? is .Some(f) {
-            if f.value.kind()? is .Str { parts.push(f.value.as_str()?) }
+    p.enter_object()?
+    let out = Cost {}
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 5 {
+            if std.json.key_eq(key, "input") {
+                out.input = pull_f64_or(mut p, 0.0)?
+            } else if std.json.key_eq(key, "total") {
+                out.total = pull_f64_or(mut p, 0.0)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 6 && std.json.key_eq(key, "output") {
+            out.output = pull_f64_or(mut p, 0.0)?
+        } else if n == 9 && std.json.key_eq(key, "cacheRead") {
+            out.cache_read = pull_f64_or(mut p, 0.0)?
+        } else if n == 10 && std.json.key_eq(key, "cacheWrite") {
+            out.cache_write = pull_f64_or(mut p, 0.0)?
+        } else {
+            p.skip_value()?
         }
     }
-    std.text.join(parts, "\n\n")
+    out
+}
+
+priv fn pull_sections(mut p: std.json.Pull) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+        return out
+    }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(_) {
+        if p.peek_kind()? is .Str { out.push(p.read_str()?) } else { p.skip_value()? }
+    }
+    out
+}
+
+priv fn pull_str_or(mut p: std.json.Pull, fallback: str) -> str fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { return p.read_str()? }
+    p.skip_value()?
+    fallback.clone()
+}
+
+priv fn pull_opt_str(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { return .Some(p.read_str()?) }
+    p.skip_value()?
+    .None
+}
+
+priv fn pull_bool_or(mut p: std.json.Pull, fallback: bool) -> bool fails { std.json.Bad } {
+    if p.peek_kind()? is .Bool { return p.read_bool()? }
+    p.skip_value()?
+    fallback
+}
+
+priv fn pull_u64_or(mut p: std.json.Pull, fallback: u64) -> u64 fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Number) {
+        p.skip_value()?
+        return fallback
+    }
+    let got = try p.read_u64()
+    if got is .Ok(v) { return v }
+    p.skip_value()?
+    fallback
+}
+
+priv fn pull_opt_u64(mut p: std.json.Pull) -> Option<u64> fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Number) {
+        p.skip_value()?
+        return .None
+    }
+    let got = try p.read_u64()
+    if got is .Ok(v) { return .Some(v) }
+    p.skip_value()?
+    .None
+}
+
+priv fn pull_opt_i64(mut p: std.json.Pull) -> Option<i64> fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Number) {
+        p.skip_value()?
+        return .None
+    }
+    let got = try p.read_i64()
+    if got is .Ok(v) { return .Some(v) }
+    p.skip_value()?
+    .None
+}
+
+priv fn pull_f64_or(mut p: std.json.Pull, fallback: f64) -> f64 fails { std.json.Bad } {
+    if p.peek_kind()? is .Number { return p.read_f64()? }
+    p.skip_value()?
+    fallback
+}
+
+priv fn pull_raw_or(mut p: std.json.Pull, fallback: str) -> str fails { std.json.Bad } {
+    if p.peek_kind()? is .Null {
+        p.read_null()?
+        return fallback.clone()
+    }
+    std.text.from_utf8_lossy(p.read_raw()?)
 }

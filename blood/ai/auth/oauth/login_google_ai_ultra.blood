@@ -31,7 +31,7 @@ priv fn ultra_login(hosts: OAuthHosts, show: wire.LoginStep -> (), reply: () -> 
     let redirect = "http://127.0.0.1:${server.port}/oauth2callback"
     let url = with_params(ULTRA_AUTHORIZE, [
         ("client_id", hosts.ultra_id.clone()), ("redirect_uri", redirect.clone()), ("response_type", "code"),
-        ("access_type", "offline"), ("scope", "openid email profile $ULTRA_QUOTA"),
+        ("access_type", "offline"), ("prompt", "consent"), ("scope", "openid email profile $ULTRA_QUOTA"),
         ("state", state.clone()), ("nonce", nonce.clone()),
         ("code_challenge", pkce.challenge.clone()), ("code_challenge_method", "S256"),
     ])
@@ -44,20 +44,40 @@ priv fn ultra_login(hosts: OAuthHosts, show: wire.LoginStep -> (), reply: () -> 
     }
     show(wire.LoginStep { message: "Finishing Google AI Ultra sign-in..." })
     // Google requires the S256 digest of the one-use code as the exchange proof's identifier.
-    let proof = dpop_proof(key, ULTRA_TOKEN, oauth.pkce_challenge(response.code), "", now_ms() / 1000)?
-    let grant = ultra_post(hosts, proof, [
-        ("grant_type", "authorization_code"), ("code", response.code.clone()),
-        ("code_verifier", pkce.verifier.clone()), ("redirect_uri", redirect),
-    ])?
-    if grant.status != 200 { return .Err(ultra_refusal(grant)) }
-    if !word(grant.json, "scope", "").split(" ").contains(ULTRA_QUOTA) {
-        return .Err("Google did not grant access to the Google AI Ultra plan.")
+    // A DPoP nonce or clock-skew challenge rejects the exchange before consuming the code (RFC 9449 §8).
+    let code_jti = oauth.pkce_challenge(response.code)
+    let dpop_nonce = ""
+    let server_time: Option<i64> = .None
+    for attempt in 0..3 {
+        let proof = dpop_proof(key, ULTRA_TOKEN, code_jti, dpop_nonce, server_time ?? (now_ms() / 1000))?
+        let grant = ultra_post(hosts, proof, [
+            ("grant_type", "authorization_code"), ("code", response.code.clone()),
+            ("code_verifier", pkce.verifier.clone()), ("redirect_uri", redirect.clone()),
+        ])?
+        if grant.status == 200 {
+            if !word(grant.json, "scope", "").split(" ").contains(ULTRA_QUOTA) {
+                return .Err("Google did not grant access to the Google AI Ultra plan.")
+            }
+            if !ultra_identity(word(grant.json, "id_token", ""), hosts.ultra_id, nonce) {
+                return .Err("Google sign-in returned an invalid ID token")
+            }
+            // The exchange nonce is not valid for refreshes.
+            return ultra_token(grant.json, "", [("clientId", .Str(hosts.ultra_id.clone())), ("dpopKey", key)])
+        }
+        if attempt == 2 { return .Err(ultra_refusal(grant)) }
+        let error = word(grant.json, "error", "")
+        let fresh = (header_value(grant.headers, "dpop-nonce") ?? "").trim()
+        if error == "use_dpop_nonce" && !fresh.is_empty() && fresh != dpop_nonce {
+            dpop_nonce = fresh.clone()
+        } else if error == "invalid_dpop_proof" && server_time.is_none() {
+            let .Some(date) = http_date_ms(header_value(grant.headers, "date") ?? "") else { return .Err(ultra_refusal(grant)) }
+            server_time = .Some(date / 1000)
+            if !fresh.is_empty() { dpop_nonce = fresh.clone() }
+        } else {
+            return .Err(ultra_refusal(grant))
+        }
     }
-    if !ultra_identity(word(grant.json, "id_token", ""), hosts.ultra_id, nonce) {
-        return .Err("Google sign-in returned an invalid ID token")
-    }
-    // The exchange nonce is not valid for refreshes.
-    ultra_token(grant.json, "", [("clientId", .Str(hosts.ultra_id.clone())), ("dpopKey", key)])
+    .Err(ULTRA_RECONNECT)
 }
 
 // Only for an ID token returned directly by Google's TLS token endpoint (OIDC Core 3.1.3.7).

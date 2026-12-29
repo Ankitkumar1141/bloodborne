@@ -40,20 +40,67 @@ pub struct CatalogFiles {
 /// Loads the model data, overlays newer entries from models-store.json, then applies models.json.
 /// A broken models.json is reported in `error` and ignored.
 pub fn load_catalog(files: CatalogFiles) -> Catalog needs { std.sys.Fs } fails { BadData } {
-    let base = if files.data_dir is .Some(dir) { canonical(data_from(dir)?) } else { unpack_catalog(PACKED_CATALOG)? }
-    let data = with_models_store(base, files.models_store)
+    if files.data_dir is .None {
+        let (generated_ms, text, body_start) = unpack_catalog_raw(PACKED_CATALOG)?
+        let overrides = read_models_store(files.models_store, generated_ms)
+        let config = read_models_json(files.models_json)
+        if overrides.is_empty() && (config.providers.is_null() || !config.error.is_empty()) {
+            let out = catalog_from_raw_text(text, body_start).ok() ?? Catalog {}
+            out.error = config.error.clone()
+            return out
+        }
+        let base = model_data_from_raw(generated_ms, text, body_start)
+        let data = if overrides.is_empty() { move base } else { apply_store_overrides(move base, overrides) }
+        let error = config.error.clone()
+        if error.is_empty() {
+            let merged = catalog_with(data, config.providers, true)
+            match move merged {
+                .Ok(catalog) => return catalog,
+                .Err(problem) => error = problem,
+            }
+        }
+        let out = catalog_with(data, .Null, true).ok() ?? Catalog {}
+        out.error = error
+        return out
+    }
+    let .Some(dir) = files.data_dir else { return Catalog {} }
+    let base = canonical(data_from(dir)?)
+    let data = with_models_store(move base, files.models_store)
     let config = read_models_json(files.models_json)
     let error = config.error.clone()
     if error.is_empty() {
-        let merged = catalog_with(data, config.providers, files.data_dir.is_none())
+        let merged = catalog_with(data, config.providers, false)
         match move merged {
             .Ok(catalog) => return catalog,
             .Err(problem) => error = problem,
         }
     }
-    let out = catalog_with(data, .Null, files.data_dir.is_none()).ok() ?? Catalog {}
+    let out = catalog_with(data, .Null, false).ok() ?? Catalog {}
     out.error = error
     out
+}
+
+priv fn catalog_from_raw_text(text: str, body_start: u64) -> std.Result<Catalog, str> {
+    let raw: [u8] = text
+    let total = raw.len()
+    let out = Catalog {}
+    out.entries.reserve(std.bytes.count_byte(raw[body_start..total], '\t') + 8)
+    let has_ultra = false
+    let pos = body_start
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let line_end = if end > pos && raw[end - 1] == '\r' { end - 1 } else { end }
+        let sp = std.bytes.find_byte(raw, pos, line_end, ' ')
+        if sp > pos && sp < line_end {
+            if std.bytes.eq(raw[pos..sp], b"google-ai-ultra") { has_ultra = true }
+            if (try add_data_slice_fast(mut out, raw[sp + 1..line_end])).is_err() {
+                return .Err("${text[pos..sp]}: the model data is damaged")
+            }
+        }
+        pos = if end < total { end + 1 } else { total }
+    }
+    if !has_ultra { add_ultra_models(mut out) }
+    .Ok(out)
 }
 
 // The same data written the way `pack_catalog` writes it. A file that is not JSON has no models.
@@ -64,9 +111,13 @@ priv fn canonical(data: ModelData) -> ModelData {
 }
 
 // Replaces provider files with newer refreshed entries from `models-store.json`. Missing or broken files are ignored.
-priv fn with_models_store(data: ModelData, path: str) -> ModelData needs { std.sys.Fs } {
+priv fn with_models_store(move data: ModelData, path: str) -> ModelData needs { std.sys.Fs } {
     let overrides = read_models_store(path, data.generated_ms)
-    if overrides.is_empty() { return data.clone() }
+    if overrides.is_empty() { return data }
+    apply_store_overrides(move data, overrides)
+}
+
+priv fn apply_store_overrides(move data: ModelData, overrides: Map<str, str>) -> ModelData {
     let seen: Set<str> = Set.new()
     let out = ModelData { generated_ms: data.generated_ms }
     for f in data.files {
@@ -152,6 +203,18 @@ priv fn store_provider_json(provider: str, list: std.json.Value) -> Option<str> 
 // adds. Only the models of a provider that is named there are read into values, since nothing else can change.
 priv fn catalog_with(data: ModelData, providers: std.json.Value, built_in: bool) -> std.Result<Catalog, str> {
     let out = Catalog {}
+    if providers.is_null() {
+        let count: u64 = 0
+        for f in data.files { count += std.bytes.count_byte(f.json, '\t') }
+        out.entries.reserve(count + 8)
+        for f in data.files {
+            if (try add_data_file_fast(mut out, f.json)).is_err() {
+                return .Err("${f.provider}: the model data is damaged")
+            }
+        }
+        if built_in && !data.files.any({ f => f.provider == "google-ai-ultra" }) { add_ultra_models(mut out) }
+        return .Ok(out)
+    }
     for (name, config) in members(providers) { out.setups.insert(name.clone(), setup_of(config)) }
     // `.None` keeps the place of a model that can change.
     let read: Vec<Option<Entry>> = []
@@ -198,20 +261,53 @@ priv fn data_from(dir: str) -> ModelData needs { std.sys.Fs } fails { BadData } 
     try { read_data_folder(dir)? } catch { std.sys.IoError { path, kind, .. } => fail BadData { reason: "$path: ${kind.message()}" } }
 }
 
+// Fast path when `models.json` has no provider overrides: single-pass Pull directly into `Catalog`.
+priv fn add_data_file_fast(mut out: Catalog, text: str) fails { std.json.Bad } {
+    add_data_slice_fast(mut out, text)?
+}
+
+priv fn add_data_slice_fast(mut out: Catalog, raw: [u8]) fails { std.json.Bad } {
+    let total = raw.len()
+    let pos = std.bytes.find_byte(raw, 0, total, '\t')
+    while pos < total {
+        let start = pos + 1
+        let next = std.bytes.find_byte(raw, start, total, '\t')
+        let slice = raw[start..next]
+        let entry = if !slice.is_empty() && slice[0] == '{' {
+            let p = std.json.Pull.new(slice)
+            read_entry_pull(mut p)?
+        } else {
+            blank_entry()
+        }
+        out.keep(entry)
+        pos = next
+    }
+}
+
 // Reads the models of a file that `marked_json` wrote. Going from mark to mark reads each model once; going down from the
 // top would read it once for every level it is in.
 priv fn add_data_file(mut read: Vec<Option<Entry>>, mut changing: Vec<std.json.Value>, text: str, providers: std.json.Value) fails { std.json.Bad } {
-    let parts = std.text.split_views(text, "\t")
-    for i in 1..parts.len() {
-        // The model and what is between it and the next one.
-        let model = std.json.Cursor.new(parts[i])
-        let entry = if parts[i].starts_with("{") { read_entry(model)? } else { blank_entry() }
+    let raw: [u8] = text
+    let total = raw.len()
+    let pos = std.bytes.find_byte(raw, 0, total, '\t')
+    while pos < total {
+        let start = pos + 1
+        let next = std.bytes.find_byte(raw, start, total, '\t')
+        let slice = raw[start..next]
+        let entry = if !slice.is_empty() && slice[0] == '{' {
+            let p = std.json.Pull.new(slice)
+            read_entry_pull(mut p)?
+        } else {
+            blank_entry()
+        }
         if providers.get_view(entry.model.provider) is .Some(_) {
-            changing.push(value_of(model)?)
+            let c = std.json.Cursor.new(slice)
+            changing.push(value_of(c)?)
             read.push(.None)
         } else {
             read.push(.Some(entry))
         }
+        pos = next
     }
 }
 
@@ -262,60 +358,182 @@ priv fn entry_of(raw: std.json.Value) -> Entry {
 
 priv fn blank_entry() -> Entry { Entry { model: wire.Model { id: "", name: "", api: "", provider: "", base_url: "" } } }
 
-// `entry_of` for a model that is still text. One pass over its members, since looking each one up reads the model again.
-priv fn read_entry(raw: std.json.Cursor) -> Entry fails { std.json.Bad } {
+// Single-pass zero-key-alloc reader for a marked model object, dispatched by key length.
+priv fn read_entry_pull(mut p: std.json.Pull) -> Entry fails { std.json.Bad } {
     let out = blank_entry()
-    let fields = raw
-    while fields.next_field()? is .Some(f) {
-        let v = f.value
-        match f.key_str()? {
-            "id" => out.model.id = text_or_empty(v),
-            "name" => out.model.name = text_or_empty(v),
-            "api" => out.model.api = text_or_empty(v),
-            "provider" => out.model.provider = text_or_empty(v),
-            "baseUrl" => out.model.base_url = text_or_empty(v),
-            "reasoning" => out.model.reasoning = v.as_bool() ?? false,
-            "input" => out.model.images = takes_images(v)?,
-            "contextWindow" => out.model.context_window = (v.as_f64() ?? 0.0).to_u64(),
-            "maxTokens" => out.model.max_tokens = (v.as_f64() ?? 0.0).to_u64(),
-            "cost" => {
-                out.model.price = price_at(v)
-                if v.kind()? is .Object && v.opt_field("tiers")? is .Some(tiers) { out.tiers = tiers_of(value_of(tiers)?) }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 2 && std.json.key_eq(key, "id") {
+            out.model.id = pull_str_or(mut p, "")?
+        } else if n == 3 && std.json.key_eq(key, "api") {
+            out.model.api = pull_str_or(mut p, "")?
+        } else if n == 4 {
+            if std.json.key_eq(key, "name") {
+                out.model.name = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "cost") {
+                read_cost_pull(mut p, mut out.model.price, mut out.tiers)?
+            } else {
+                p.skip_value()?
             }
-            "thinkingLevelMap" => out.model.thinking_map = raw_object(v)?,
-            "compat" => out.model.compat = raw_object(v)?,
-            "headers" => out.headers = headers_of(value_of(v)?),
-            "samplingParams" => out.sampling = raw_object(v)?,
-            "samplingParamsByThinkingLevel" => out.sampling_by_level = raw_object(v)?,
-            _ => {},
+        } else if n == 5 && std.json.key_eq(key, "input") {
+            out.model.images = takes_images_pull(mut p)?
+        } else if n == 6 && std.json.key_eq(key, "compat") {
+            out.model.compat = pull_raw_object(mut p)?
+        } else if n == 7 {
+            if std.json.key_eq(key, "baseUrl") {
+                out.model.base_url = pull_str_or(mut p, "")?
+            } else if std.json.key_eq(key, "headers") {
+                out.headers = headers_pull(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 8 && std.json.key_eq(key, "provider") {
+            out.model.provider = pull_str_or(mut p, "")?
+        } else if n == 9 {
+            if std.json.key_eq(key, "reasoning") {
+                out.model.reasoning = pull_bool_or(mut p, false)?
+            } else if std.json.key_eq(key, "maxTokens") {
+                out.model.max_tokens = pull_f64_or(mut p, 0.0)?.to_u64()
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 13 && std.json.key_eq(key, "contextWindow") {
+            out.model.context_window = pull_f64_or(mut p, 0.0)?.to_u64()
+        } else if n == 14 && std.json.key_eq(key, "samplingParams") {
+            out.sampling = pull_raw_object(mut p)?
+        } else if n == 16 && std.json.key_eq(key, "thinkingLevelMap") {
+            out.model.thinking_map = pull_raw_object(mut p)?
+        } else if n == 29 && std.json.key_eq(key, "samplingParamsByThinkingLevel") {
+            out.sampling_by_level = pull_raw_object(mut p)?
+        } else {
+            p.skip_value()?
         }
     }
     out
 }
 
-priv fn text_or_empty(c: std.json.Cursor) -> str { c.as_str() ?? "" }
+priv fn pull_str_or(mut p: std.json.Pull, fallback: str) -> str fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { return p.read_str()? }
+    p.skip_value()?
+    fallback.clone()
+}
+
+priv fn pull_bool_or(mut p: std.json.Pull, fallback: bool) -> bool fails { std.json.Bad } {
+    if p.peek_kind()? is .Bool { return p.read_bool()? }
+    p.skip_value()?
+    fallback
+}
+
+priv fn pull_f64_or(mut p: std.json.Pull, fallback: f64) -> f64 fails { std.json.Bad } {
+    if p.peek_kind()? is .Number { return p.read_f64()? }
+    p.skip_value()?
+    fallback
+}
+
+priv fn pull_raw_object(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    if p.peek_kind()? is .Object {
+        let raw = p.read_raw()?
+        if std.bytes.eq(raw, b"{}") { return "{}" }
+        return std.text.from_utf8_lossy(raw)
+    }
+    p.skip_value()?
+    "{}"
+}
+
+priv fn read_cost_pull(mut p: std.json.Pull, mut price: wire.Price, mut tiers: Vec<Tier>) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+        return
+    }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if std.json.key_eq(key, "input") {
+            price.input = pull_f64_or(mut p, 0.0)?
+        } else if std.json.key_eq(key, "output") {
+            price.output = pull_f64_or(mut p, 0.0)?
+        } else if std.json.key_eq(key, "cacheRead") {
+            price.cache_read = pull_f64_or(mut p, 0.0)?
+        } else if std.json.key_eq(key, "cacheWrite") {
+            price.cache_write = pull_f64_or(mut p, 0.0)?
+        } else if std.json.key_eq(key, "tiers") {
+            tiers = tiers_pull(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn tiers_pull(mut p: std.json.Pull) -> Vec<Tier> fails { std.json.Bad } {
+    let out: Vec<Tier> = []
+    if !(p.peek_kind()? is .Array) {
+        p.skip_value()?
+        return out
+    }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if !(kind is .Object) {
+            p.skip_value()?
+            continue
+        }
+        let above: u64 = 0
+        let price = wire.Price {}
+        p.enter_object()?
+        while p.next_field_key()? is .Some(key) {
+            if std.json.key_eq(key, "inputTokensAbove") {
+                above = pull_f64_or(mut p, 0.0)?.to_u64()
+            } else if std.json.key_eq(key, "input") {
+                price.input = pull_f64_or(mut p, 0.0)?
+            } else if std.json.key_eq(key, "output") {
+                price.output = pull_f64_or(mut p, 0.0)?
+            } else if std.json.key_eq(key, "cacheRead") {
+                price.cache_read = pull_f64_or(mut p, 0.0)?
+            } else if std.json.key_eq(key, "cacheWrite") {
+                price.cache_write = pull_f64_or(mut p, 0.0)?
+            } else {
+                p.skip_value()?
+            }
+        }
+        out.push(Tier { above, price })
+    }
+    out
+}
+
+priv fn headers_pull(mut p: std.json.Pull) -> Vec<Header> fails { std.json.Bad } {
+    let out: Vec<Header> = []
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+        return out
+    }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if p.peek_kind()? is .Str {
+            out.push(Header { name: std.json.key_str(key)?, value: p.read_str()? })
+        } else {
+            p.skip_value()?
+        }
+    }
+    out
+}
+
+priv fn takes_images_pull(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Array) {
+        p.skip_value()?
+        return false
+    }
+    let found = false
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind is .Str {
+            if std.json.key_eq(p.read_str_raw()?, "image") { found = true }
+        } else {
+            p.skip_value()?
+        }
+    }
+    found
+}
 
 priv fn value_of(c: std.json.Cursor) -> std.json.Value fails { std.json.Bad } { settings(std.text.from_utf8_lossy(c.raw()?)) }
-
-priv fn raw_object(c: std.json.Cursor) -> str fails { std.json.Bad } {
-    if c.kind()? is .Object { std.text.from_utf8_lossy(c.raw()?) } else { "{}" }
-}
-
-priv fn price_at(c: std.json.Cursor) -> wire.Price {
-    wire.Price {
-        input: c.f64_or("input", 0.0) ?? 0.0, output: c.f64_or("output", 0.0) ?? 0.0,
-        cache_read: c.f64_or("cacheRead", 0.0) ?? 0.0, cache_write: c.f64_or("cacheWrite", 0.0) ?? 0.0,
-    }
-}
-
-priv fn takes_images(input: std.json.Cursor) -> bool fails { std.json.Bad } {
-    if !(input.kind()? is .Array) { return false }
-    let items = input
-    while items.next_elem()? is .Some(kind) {
-        if kind.kind()? is .Str && kind.as_str()? == "image" { return true }
-    }
-    false
-}
 
 priv fn names_images(input: std.json.Value) -> bool {
     for i in 0..input.len() {

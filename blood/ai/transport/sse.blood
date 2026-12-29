@@ -26,31 +26,36 @@ pub fn Sse.push(mut s: Sse, bytes: [u8]) -> Vec<SseEvent> {
 
 /// Takes the next piece of the stream, appending completed events to `out`.
 pub fn Sse.push_into(mut s: Sse, bytes: [u8], mut out: Vec<SseEvent>) {
+    let total = bytes.len
+    if total == 0 { return }
     let from = 0u64
-    for i in 0..bytes.len {
+    if s.after_cr {
+        s.after_cr = false
+        if bytes[0] == '\n' { from = 1 }
+    }
+    while from < total {
+        let i = std.bytes.find_byte2(bytes, from, total, '\n', '\r')
+        if i >= total { break }
         let b = bytes[i]
-        if s.after_cr {
-            s.after_cr = false
-            if b == '\n' {
-                from = i + 1
-                continue
-            }
+        if s.line.is_empty() {
+            end_line_bytes(mut s, bytes[from..i], mut out)
+        } else {
+            let held = std.mem.replace(mut s.line, std.bytes.Bytes.new())
+            held.push_bytes(bytes[from..i])
+            end_line_bytes(mut s, held.view_of(), mut out)
+            held.clear()
+            s.line = held
         }
-        if b == '\n' || b == '\r' {
-            if s.line.is_empty() {
-                end_line_bytes(mut s, bytes[from..i], mut out)
-            } else {
-                let held = std.mem.replace(mut s.line, std.bytes.Bytes.new())
-                held.push_bytes(bytes[from..i])
-                end_line_bytes(mut s, held.view_of(), mut out)
-                held.clear()
-                s.line = held
+        from = i + 1
+        if b == '\r' {
+            if from < total && bytes[from] == '\n' {
+                from += 1
+            } else if from == total {
+                s.after_cr = true
             }
-            s.after_cr = b == '\r'
-            from = i + 1
         }
     }
-    if from < bytes.len { s.line.push_bytes(bytes[from..bytes.len]) }
+    if from < total { s.line.push_bytes(bytes[from..total]) }
 }
 
 /// Ends the stream: an unterminated line and an unfinished event still count.
@@ -78,30 +83,16 @@ priv fn end_line_bytes(mut s: Sse, raw: [u8], mut out: Vec<SseEvent>) {
         return
     }
     if raw[0] == ':' { return }
-    let colon = raw.len()
-    for i in 0..raw.len() {
-        if raw[i] == ':' {
-            colon = i
-            break
-        }
-    }
+    let colon = std.bytes.find_byte(raw, 0, raw.len(), ':')
     let start = if colon < raw.len() { colon + 1 } else { colon }
     if start < raw.len() && raw[start] == ' ' { start += 1 }
-    if eq_ascii(raw, 0, colon, "event") {
+    if std.bytes.eq(raw[0..colon], b"event") {
         s.name = if start == raw.len() { "" } else { std.text.from_utf8_lossy(raw[start..raw.len()]) }
-    } else if eq_ascii(raw, 0, colon, "data") {
+    } else if std.bytes.eq(raw[0..colon], b"data") {
         if s.has_data { s.data.push("\n") }
         if start < raw.len() { s.data.push(std.text.from_utf8_lossy(raw[start..raw.len()])) }
         s.has_data = true
     }
-}
-
-priv fn eq_ascii(raw: [u8], from: u64, to: u64, target: str) -> bool {
-    if to - from != target.len() { return false }
-    for i in 0..target.len() {
-        if raw[from + i] != target.byte(i) { return false }
-    }
-    true
 }
 
 priv fn flush_event(mut s: Sse, mut out: Vec<SseEvent>) {

@@ -15,8 +15,13 @@ priv const POLL_NS: u64 = 20000000
 priv const LS_VARIABLES: [str; 6] = [
     "TIME_STYLE=", "QUOTING_STYLE=", "LS_BLOCK_SIZE=", "BLOCK_SIZE=", "BLOCKSIZE=", "POSIXLY_CORRECT=",
 ]
+/// Variables that change what du prints, which bdu does not read.
+priv const DU_VARIABLES: [str; 4] = [
+    "DU_BLOCK_SIZE=", "BLOCK_SIZE=", "BLOCKSIZE=", "POSIXLY_CORRECT=",
+]
 
 // Why the run stopped, and how the shell ended if it did.
+@derive(Copy)
 priv struct Ending {
     pub aborted: bool = false
     pub timed_out: bool = false
@@ -78,6 +83,13 @@ priv fn native_route(setup: Setup, command: str, timeout: Option<f64>, on: str -
             }
         }
     }
+    if route.tool == "bdu" {
+        for entry in setup.shell_env {
+            for name in DU_VARIABLES {
+                if entry.starts_with(name) { return .None }
+            }
+        }
+    }
     // Operands a route needs to be directories are checked here, where the file system is.
     for dir in route.check_dirs {
         let path = resolve_path(dir, setup.cwd, setup.home)
@@ -87,7 +99,9 @@ priv fn native_route(setup: Setup, command: str, timeout: Option<f64>, on: str -
         .Some(wanted) => {
             // run_blood_cli counts whole seconds from one to sixty.
             if wanted < 1.0 || wanted > 60.0 { return .None }
-            wanted.to_u64()
+            let whole = wanted.to_u64()
+            if whole.to_f64() != wanted { return .None }
+            whole
         }
         .None => 60u64,
     }
@@ -184,7 +198,7 @@ priv fn release(move child: std.sys.IoChild) needs { std.sys.Process } {
 
 priv fn watch(
     mut child: std.sys.IoChild, mut capture: Capture, deadline: Option<u64>, on: str -> (),
-) -> Ending needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, wire.Abort } {
+) -> Ending needs { std.sys.Fs, std.sys.Clock, std.sys.Random, wire.Abort } {
     let ending = Ending {}
     let buffer = std.bytes.Bytes.new()
     let last_output: u64 = 0

@@ -3,8 +3,11 @@ namespace front
 
 /// The rows `source` takes at `width` cells. Words stay whole where they fit.
 pub fn wrap(source: Line, width: u64) -> Vec<Line> {
+    if width == 0 { return [source.clone()] }
+    if source.spans.is_empty() { return [source.clone()] }
+    if source.spans.len() == 1 && cells(source.spans[0].text) <= width { return [source.clone()] }
     let plain = source.plain()
-    if width == 0 || cells(plain) <= width { return [source.clone()] }
+    if cells(plain) <= width { return [source.clone()] }
     let lead: u64 = 0
     for span in source.cont { lead += cells(span.text) }
     // A prefix that would leave no room is dropped.
@@ -43,9 +46,9 @@ priv fn slice_into(mut row: Line, source: Line, start: u64, end: u64) {
 
 /// `wrap` for many lines.
 pub fn wrap_all(lines: Vec<Line>, width: u64) -> Vec<Line> {
-    let rows: Vec<Line> = []
+    let rows: Vec<Line> = Vec.with_capacity(lines.len())
     for source in lines {
-        for row in wrap(source, width) { rows.push(row.clone()) }
+        for row in move wrap(source, width) { rows.push(move row) }
     }
     rows
 }

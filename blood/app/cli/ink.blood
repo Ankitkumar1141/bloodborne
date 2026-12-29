@@ -43,7 +43,7 @@ pub fn Ink.usage(ink: Ink, text: str, column: u64) -> str {
             out.push("${ink.brand("bloodborne")}${ink.dim(l[10..].clone())}")
         } else if !l.starts_with(" ") {
             out.push(ink.brand(l))
-        } else if l.len() > column && l[column - 2..column] == "  " {
+        } else if column >= 2 && l.len() > column && l.byte(column - 2) == ' ' && l.byte(column - 1) == ' ' {
             out.push("${l[..column].clone()}${ink.dim(l[column..].clone())}")
         } else {
             out.push(l.clone())

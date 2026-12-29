@@ -130,8 +130,29 @@ priv fn gap(mut out: Writer) {
     out.lines.push(move row)
 }
 
-// Nothing but quote bars and indent.
-priv fn is_gap(row: Line) -> bool { row.plain().replace("│", "").trim().is_empty() }
+// Nothing but quote bars (`│` = E2 94 82) and whitespace. Zero-allocation check.
+priv fn is_gap(row: Line) -> bool {
+    for span in row.spans {
+        let b: [u8] = span.text
+        let i: u64 = 0
+        while i < b.len() {
+            let c = b[i]
+            if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+                i += 1
+            } else if i + 2 < b.len() && c == 0xE2u8 && b[i + 1] == 0x94u8 && b[i + 2] == 0x82u8 {
+                i += 3
+            } else if c >= 0x80u8 {
+                // Non-ASCII whitespace fallback (rare).
+                let tail = span.text[i..].clone()
+                if !tail.replace("│", "").trim().is_empty() { return false }
+                break
+            } else {
+                return false
+            }
+        }
+    }
+    true
+}
 
 // A list that starts under a paragraph keeps the gap; an item under another item does not.
 priv fn trim_gap_in_list(mut out: Writer) {

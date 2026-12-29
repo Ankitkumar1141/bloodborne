@@ -143,8 +143,19 @@ test "bash gets provider keys only if the user's own settings say so" {
         assert usual.shell_env.contains("OPENAI_API_KEY=k")
         let allowed = tool_setup(place, "/w", agent.settings_from(r#"{"shellApiKeys":true}"#, "{}"))
         assert allowed.hidden_from_bash == ["BLOODBORNE_SERVER_TOKEN", "BLOODBORNE_ULTRA_CLIENT_SECRET"]
+        assert usual.hidden_from_hand_off == ["BLOODBORNE_SERVER_TOKEN", "BLOODBORNE_ULTRA_CLIENT_SECRET"]
+        assert allowed.hidden_from_hand_off == ["BLOODBORNE_SERVER_TOKEN", "BLOODBORNE_ULTRA_CLIENT_SECRET"]
         let by_project = tool_setup(place, "/w", agent.settings_from("{}", r#"{"shellApiKeys":true}"#))
         assert by_project.hidden_from_bash == usual.hidden_from_bash
+    }
+}
+
+test "api-key is refused for google-ai-ultra at startup" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.MemFs } {
+        let notices: Vec<str> = []
+        let a = parse_args(["--model", "google-ai-ultra/gemini-4-hydrogen", "--api-key", "sk-test"])
+        let refused = try provider_config(a, test_place(), agent.settings_from("{}", "{}"), mut notices)
+        assert refused is .Err(e) && e.reason.contains("--api-key cannot be used with google-ai-ultra")
     }
 }
 

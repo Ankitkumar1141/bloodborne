@@ -12,8 +12,14 @@ packages/ai/src/providers/data/
 packages/ai/src/providers/.model-generation-*/
 *.cpuprofile
 
-# Environment
+# Environment and credentials
 .env
+.env.*
+*.pem
+*.key
+*.p12
+id_rsa*
+**/auth.json
 
 # Editor files
 .vscode/

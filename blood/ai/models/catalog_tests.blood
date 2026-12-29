@@ -151,6 +151,8 @@ test "scope patterns take globs and warn about misses" {
     assert scope.warnings.len() == 1 && scope.warnings[0] == "No models match pattern \"nothing\""
     assert resolve_scope(["nothing", "a/none*"], c.models()).warnings == ["No models match these patterns: nothing, a/none*"]
     assert glob_matches("*sonnet*", "claude-sonnet-5") && !glob_matches("*sonnet*", "a/sonnet") && glob_matches("a/[s]*", "a/sonnet")
+    assert glob_matches("*\u{E9}", "caf\u{E9}") && glob_matches("caf?", "caf\u{E9}") && glob_matches("[\u{E9}]*", "\u{E9}t\u{E9}")
+    assert !glob_matches("*a*a*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 }
 
 test "models-store.json refreshes newer providers and stays under models.json" {

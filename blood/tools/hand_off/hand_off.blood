@@ -119,7 +119,7 @@ priv fn start_with(setup: Setup, program: str, args: Vec<str>, stdin: std.sys.St
     let cmd = std.sys.command(program)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, setup.cwd)
-    if setup.shell_env.len() > 0 { cmd.env = .Some(setup.shell_env.clone()) }
+    if setup.shell_env.len() > 0 { cmd.env = .Some(without_variables(setup.shell_env, setup.hidden_from_hand_off)) }
     let options = std.sys.SpawnOptions.piped()
     options.stdin = stdin
     options.stdout = .Capture

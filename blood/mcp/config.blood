@@ -366,22 +366,22 @@ pub fn save_mcp_server(path: str, name: str, entry_json: str)
                     let replaced = false
                     for j in 0..s_keys.len() {
                         if s_keys[j] == name {
-                            servers_obj.push(name.clone(), entry_val.clone())
+                            servers_obj.push(name, entry_val)
                             replaced = true
                         } else {
-                            servers_obj.push(s_keys[j].clone(), s_vals[j].clone())
+                            servers_obj.push(s_keys[j], s_vals[j])
                         }
                     }
-                    if !replaced { servers_obj.push(name.clone(), entry_val.clone()) }
+                    if !replaced { servers_obj.push(name, entry_val) }
                 } else {
-                    servers_obj.push(name.clone(), entry_val.clone())
+                    servers_obj.push(name, entry_val)
                 }
             } else {
-                root_obj.push(keys[i].clone(), values[i].clone())
+                root_obj.push(keys[i], values[i])
             }
         }
     }
-    if !had_servers { servers_obj.push(name.clone(), entry_val) }
+    if !had_servers { servers_obj.push(name, entry_val) }
     root_obj.push("mcpServers", servers_obj.finish())
     write_config_file(path, root_obj.finish().encode())?
 }

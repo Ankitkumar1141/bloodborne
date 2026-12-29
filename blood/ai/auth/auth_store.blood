@@ -46,7 +46,7 @@ pub fn AuthLock.acquire(path: str) -> std.Result<AuthLock, str>
     let ahead = std.time.Timestamp { ns: std.sys.Clock.wall().ns + LOCK_AHEAD_MS * 1_000_000 }
     // A file system that cannot set the time leaves the lock at its creation time, which only matters
     // for a refresh slower than the other side's limit.
-    let dated = try std.sys.Fs.set_times(dir, .Omit, .At { value: ahead })
+    if (try std.sys.Fs.set_times(dir, .Omit, .At { value: ahead })).is_err() {}
     let held = try std.sys.Fs.stat(dir)
     match held {
         .Ok(found) => .Ok(AuthLock { file, dir, stamp: found.modified }),
@@ -176,12 +176,12 @@ pub fn with_credential(stored: std.json.Value, provider: str, entry: Option<std.
     let placed = false
     for (name, value) in members(stored) {
         if name != provider {
-            out.push(name.clone(), value.clone())
+            out.push(name, value)
         } else if entry is .Some(replacement) {
-            out.push(name.clone(), replacement.clone())
+            out.push(name, replacement)
             placed = true
         }
     }
-    if !placed && entry is .Some(added) { out.push(provider.clone(), added.clone()) }
+    if !placed && entry is .Some(added) { out.push(provider, added) }
     out.finish()
 }

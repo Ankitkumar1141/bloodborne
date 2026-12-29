@@ -60,6 +60,138 @@ pub fn entry_from_line(line: str) -> Entry fails { std.json.Bad } { entry_from(l
 
 /// `entry_from_line` for a line that is kept as `text`.
 pub fn entry_from(line: str, move text: EntryText) -> Entry fails { std.json.Bad } {
+    let ts: str = ""
+    let ms: u64 = 0
+    entry_from_bytes(line, move text, mut ts, mut ms)?
+}
+
+// Single-pass Pull parser for one JSONL entry line. Verifies full JSON validity and trailing end,
+// parses `"message"` in place without rescanning when `"type":"message"` precedes it, and caches the
+// last timestamp string across consecutive entries in a session file.
+priv fn entry_from_bytes(line: [u8], move text: EntryText, mut cached_ts: str, mut cached_ms: u64) -> Entry fails { std.json.Bad } {
+    let p = std.json.Pull.new(line)
+    p.enter_object()?
+    let id: Option<str> = .None
+    let parent: Option<str> = .None
+    let at_ms: u64 = 0
+    let kind_name: str = ""
+    let direct_kind: Option<EntryKind> = .None
+    let thinking_level: Option<str> = .None
+    let mc_provider: Option<str> = .None
+    let mc_model_id: Option<str> = .None
+    let session_name: Option<str> = .None
+    let saw_other_fields = false
+    while p.next_field_key()? is .Some(key) {
+        let n = key.len()
+        if n == 2 && std.json.key_eq(key, "id") {
+            if p.peek_kind()? is .Str { id = .Some(p.read_str()?) } else { p.skip_value()? }
+        } else if n == 4 {
+            if std.json.key_eq(key, "type") {
+                if p.peek_kind()? is .Str { kind_name = p.read_str()? } else { p.skip_value()? }
+            } else if std.json.key_eq(key, "name") {
+                if p.peek_kind()? is .Str {
+                    session_name = non_empty(.Some(p.read_str()?))
+                } else {
+                    p.skip_value()?
+                }
+            } else {
+                saw_other_fields = true
+                p.skip_value()?
+            }
+        } else if n == 7 {
+            if std.json.key_eq(key, "message") && kind_name == "message" && direct_kind.is_none() {
+                if p.peek_kind()? is .Object {
+                    let msg_start = p.offset()
+                    let parsed = try wire.message_from_pull(mut p)
+                    match move parsed {
+                        .Ok(.System { .. }) => { direct_kind = .Some(.System) }
+                        .Ok(.Shell(_)) => {
+                            let msg_end = p.offset()
+                            direct_kind = .Some(message_kind(std.json.Cursor.new(line[msg_start..msg_end])) ?? .Other)
+                        }
+                        .Ok(m) => { direct_kind = .Some(.Chat(m)) }
+                        .Err(_) => {
+                            // Verify valid JSON syntax; valid objects with custom/unknown roles become `Other` or `Custom`.
+                            let check = std.json.Pull.new(line[msg_start..])
+                            check.skip_value()?
+                            let msg_end = msg_start + check.offset()
+                            if p.offset() != msg_end {
+                                return entry_from_fallback(line, move text)?
+                            }
+                            direct_kind = .Some(message_kind(std.json.Cursor.new(line[msg_start..msg_end])) ?? .Other)
+                        }
+                    }
+                } else {
+                    p.skip_value()?
+                    direct_kind = .Some(.Other)
+                }
+            } else if std.json.key_eq(key, "modelId") {
+                if p.peek_kind()? is .Str { mc_model_id = .Some(p.read_str()?) } else { p.skip_value()? }
+            } else {
+                saw_other_fields = true
+                p.skip_value()?
+            }
+        } else if n == 8 {
+            if std.json.key_eq(key, "parentId") {
+                if p.peek_kind()? is .Str {
+                    parent = .Some(p.read_str()?)
+                } else {
+                    p.skip_value()?
+                }
+            } else if std.json.key_eq(key, "provider") {
+                if p.peek_kind()? is .Str { mc_provider = .Some(p.read_str()?) } else { p.skip_value()? }
+            } else {
+                saw_other_fields = true
+                p.skip_value()?
+            }
+        } else if n == 9 && std.json.key_eq(key, "timestamp") {
+            if p.peek_kind()? is .Str {
+                let raw_ts = p.read_str_raw()?
+                if !cached_ts.is_empty() && std.bytes.eq(raw_ts, cached_ts) {
+                    at_ms = cached_ms
+                } else {
+                    let s = std.json.key_str(raw_ts) ?? ""
+                    let parsed_ms = iso_to_ms(s) ?? 0
+                    cached_ts = s
+                    cached_ms = parsed_ms
+                    at_ms = parsed_ms
+                }
+            } else {
+                p.skip_value()?
+            }
+        } else if n == 13 && std.json.key_eq(key, "thinkingLevel") {
+            if p.peek_kind()? is .Str { thinking_level = .Some(p.read_str()?) } else { p.skip_value()? }
+        } else {
+            saw_other_fields = true
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail std.json.Bad { at: p.offset(), expected: "end of line", found: .Other } }
+    let .Some(entry_id) = id else {
+        fail std.json.Bad { at: 0, field: .Some("id"), expected: "string", found: .Missing }
+    }
+    let kind: EntryKind = if direct_kind is .Some(k) {
+        move k
+    } else if kind_name == "thinking_level_change" {
+        if thinking_level is .Some(lvl) { .ThinkingChange { level: lvl } } else { .Other }
+    } else if kind_name == "model_change" {
+        if mc_provider is .Some(prov) && mc_model_id is .Some(mid) { .ModelChange { provider: prov, id: mid } } else { .Other }
+    } else if kind_name == "session_info" {
+        .Name { name: session_name }
+    } else if kind_name == "message" || kind_name == "custom_message" || kind_name == "branch_summary"
+        || kind_name == "compaction" || kind_name == "context_edit" || kind_name == "label" {
+        let _ = saw_other_fields
+        kind_from(std.json.Cursor.new(line)) ?? .Other
+    } else {
+        .Other
+    }
+    Entry { id: entry_id, parent, at_ms, kind, text }
+}
+
+priv fn entry_from_fallback(line: [u8], move text: EntryText) -> Entry fails { std.json.Bad } {
+    let check = std.json.Pull.new(line)
+    check.skip_value()?
+    if !check.at_end() { fail std.json.Bad { at: check.offset(), expected: "end of line", found: .Other } }
     let c = std.json.Cursor.new(line)
     let id = c.field("id")?.as_str()?
     let parent = c.opt_str("parentId") ?? .None

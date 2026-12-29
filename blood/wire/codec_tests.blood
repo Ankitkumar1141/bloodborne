@@ -50,6 +50,22 @@ test "an unknown role fails instead of being guessed" {
     assert (try message_from_json(r#"{"role":"custom","content":"x","timestamp":1}"#)).is_err()
 }
 
+test "mismatched field types for other roles or block types are ignored" {
+    let m = message_from_json(r#"{"role":"user","usage":"none","output":{},"command":123,"isError":"yes","exitCode":"bad","toolCallId":42,"tokensBefore":-1,"content":[{"type":"text","text":"hi","redacted":"no","thinking":{},"id":42,"name":[]},{"type":"image","data":"AA==","mimeType":"image/png","text":{}}],"timestamp":5}"#)?
+    let .User { content, at_ms } = m else { fail NotFound {} }
+    assert at_ms == 5 && content.len() == 2
+    assert content[0] is .Text { text: "hi", .. }
+    assert content[1] is .Image { data: "AA==", mime: "image/png" }
+
+    let a = message_from_json(r#"{"role":"assistant","exitCode":1.5,"output":[],"usage":{"input":"bad","cost":0.5},"tokensBefore":1.25,"stopReason":"stop"}"#)?
+    assert a is .Assistant(am) && am.stop == .Stop && am.usage.input == 0
+
+    assert (try message_from_json(r#"{"role":"toolResult","toolCallId":123,"toolName":"bash"}"#)).is_err()
+    assert (try message_from_json(r#"{"role":"assistant","content":[{"type":"toolCall","id":123,"name":"read"}]}"#)).is_err()
+    assert (try message_from_json(r#"{"role":123,"content":"x"}"#)).is_err()
+    assert (try message_from_json(r#"{"role":"user","usage":{"input":123abc}}"#)).is_err()
+}
+
 test "thinking names round trip" {
     for level in LEVELS { assert thinking_from(level.name()) == .Some(level) }
     assert thinking_from("huge") is .None

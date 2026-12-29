@@ -270,12 +270,20 @@ priv fn nth_tool_after(view: View, at: u64, nth: u64) -> Option<u64> {
 }
 
 priv fn place(mut reply: Reply, index: u64, move part: Part) {
-    while reply.parts.len() <= index { reply.parts.push(.Other) }
+    let need = index + 1
+    if reply.parts.len() < need {
+        reply.parts.reserve(need - reply.parts.len())
+        while reply.parts.len() < need { reply.parts.push(.Other) }
+    }
     reply.parts[index] = move part
 }
 
 priv fn extend(mut reply: Reply, index: u64, text: str, thinking: bool) {
-    while reply.parts.len() <= index { reply.parts.push(.Other) }
+    let need = index + 1
+    if reply.parts.len() < need {
+        reply.parts.reserve(need - reply.parts.len())
+        while reply.parts.len() < need { reply.parts.push(.Other) }
+    }
     // Taken out and put back, so that a long reply is not copied for every delta.
     let joined: str = match move std.mem.replace(mut reply.parts[index], .Other) {
         .Text { text: old } => if thinking { "" } else { old },

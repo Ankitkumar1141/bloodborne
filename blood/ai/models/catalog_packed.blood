@@ -87,17 +87,48 @@ pub fn marked_json(file: std.json.Value) -> str {
 
 priv fn encoded_key(key: str) -> str { std.json.Value.Str { value: key.clone() }.encode() }
 
-/// Reads what `pack_catalog` wrote. Line breaks in it are ignored.
-pub fn unpack_catalog(packed: str) -> ModelData fails { BadData } {
+/// Decompresses `packed` once without copying each provider line. Returns `(generated_ms, text, body_start)`.
+priv fn unpack_catalog_raw(packed: str) -> (Option<i64>, str, u64) fails { BadData } {
     let text = try {
-        let bytes = std.enc.base64_decode_vec(packed.replace("\n", ""), .Standard)?
+        let src: [u8] = packed
+        let clean = std.bytes.Bytes.with_capacity(src.len())
+        let pos: u64 = 0
+        while pos < src.len() {
+            let nl = std.bytes.find_byte(src, pos, src.len(), '\n')
+            if nl > pos { clean.push_bytes(src[pos..nl]) }
+            pos = if nl < src.len() { nl + 1 } else { src.len() }
+        }
+        let bytes = std.enc.base64_decode_vec(clean.view_of(), .Standard)?
         std.text.from_utf8(std.compress.deflate.inflate_zlib(bytes, std.compress.deflate.Options { max_out: UNPACKED_LIMIT })?)?
     } catch { _ => fail BadData { reason: "The built-in model data is damaged" } }
-    let lines = text.lines()
-    let out = ModelData { generated_ms: (try std.num.parse_i64(lines[0])).ok() }
-    for i in 1..lines.len() {
-        let space = lines[i].find(" ") ?? 0
-        if space > 0 { out.files.push(ModelFile { provider: lines[i][0..space].clone(), json: lines[i][space + 1..].clone() }) }
+    let raw: [u8] = text
+    let total = raw.len()
+    let nl = std.bytes.find_byte(raw, 0, total, '\n')
+    let first_end = if nl > 0 && raw[nl - 1] == '\r' { nl - 1 } else { nl }
+    let generated_ms = (try std.num.parse_i64(text[0..first_end])).ok()
+    let body_start = if nl < total { nl + 1 } else { total }
+    (generated_ms, text, body_start)
+}
+
+priv fn model_data_from_raw(generated_ms: Option<i64>, text: str, body_start: u64) -> ModelData {
+    let out = ModelData { generated_ms }
+    let raw: [u8] = text
+    let total = raw.len()
+    let pos = body_start
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let line_end = if end > pos && raw[end - 1] == '\r' { end - 1 } else { end }
+        let sp = std.bytes.find_byte(raw, pos, line_end, ' ')
+        if sp > pos && sp < line_end {
+            out.files.push(ModelFile { provider: text[pos..sp].clone(), json: text[sp + 1..line_end].clone() })
+        }
+        pos = if end < total { end + 1 } else { total }
     }
     out
+}
+
+/// Reads what `pack_catalog` wrote. Line breaks in it are ignored.
+pub fn unpack_catalog(packed: str) -> ModelData fails { BadData } {
+    let (generated_ms, text, body_start) = unpack_catalog_raw(packed)?
+    model_data_from_raw(generated_ms, text, body_start)
 }

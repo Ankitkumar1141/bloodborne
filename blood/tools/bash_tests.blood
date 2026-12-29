@@ -458,5 +458,14 @@ test "the installed Blood CLI tools answer routed shell commands" {
         assert bash_says(setup, "du -s a.txt").ends_with("\ta.txt\n")
         let found = bash_says(setup, "find . -type f -name '*.txt'")
         assert found.contains("a.txt\n") && found.contains("sub/b.txt\n")
+        std.sys.Fs.create_dir("$dir/sub/nested")?
+        let dirs = bash_says(setup, "find sub -type d")
+        assert dirs.contains("sub/nested/\n")
+        // Block-size environment variables keep du in the shell.
+        let sized = native_bin_setup(dir, "bdu", "printf 'bdu\\n'")?
+        assert said(runoff(sized, "du -s a.txt")?) == "bdu\n"
+        sized.shell_env = ["DU_BLOCK_SIZE=1"]
+        let shelled_du = runoff(sized, "du -s a.txt")?
+        assert str_arg(details_of(shelled_du), "routedThrough") == ""
     }
 }

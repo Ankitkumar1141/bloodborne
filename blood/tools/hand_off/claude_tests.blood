@@ -68,3 +68,18 @@ test "claude is offered only with a program, and never as read-only" {
         }
     }
 }
+
+test "hand-off agents inherit provider keys but never Bloodborne's own hidden secrets" {
+    provide { std.sys.Host, wire.Abort.Never } {
+        let temp = std.test.TempDir.with_prefix("tools-handoff-env")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        put("$dir/fake", "#!/bin/sh\necho \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error\\\":false,\\\"session_id\\\":\\\"s\\\",\\\"result\\\":\\\"[$$OPENAI_API_KEY][$$BLOODBORNE_SERVER_TOKEN][$$BLOODBORNE_ULTRA_CLIENT_SECRET]\\\"}\"\n")?
+        let _ = bash_says(setup_in(dir), "chmod +x fake")
+        let setup = setup_in(dir)
+        setup.shell_env = ["PATH=/usr/bin:/bin", "OPENAI_API_KEY=ok-key", "BLOODBORNE_SERVER_TOKEN=srv-secret", "BLOODBORNE_ULTRA_CLIENT_SECRET=ultra-secret"]
+        setup.hidden_from_hand_off = ["BLOODBORNE_SERVER_TOKEN", "BLOODBORNE_ULTRA_CLIENT_SECRET"]
+        let got = claude_tool(setup, "$dir/fake", r#"{"task":"check"}"#, |_line| {})
+        assert !got.is_error && said(got) == "[ok-key][][]"
+    }
+}

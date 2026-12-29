@@ -101,72 +101,83 @@ pub fn Session.start(cwd: str, dir: Option<str>, id: str, parent: Option<str>) -
 /// Opens a session file to continue it. A file of an older version is upgraded on disk, all of it or
 /// none of it. A missing final newline is repaired, so the next append starts a line.
 pub fn Session.load(path: str) -> Session needs { std.sys.Fs } fails { SessionError } {
-    let (s, upgraded) = read_session(path)?
+    let (s, upgraded, needs_nl) = read_session(path)?
     if upgraded is .Some(text) {
         replace_file(path, text)?
         return s
     }
-    if !ends_line(path) { append_text(path, "\n")? }
+    if needs_nl { append_text(path, "\n")? }
     s
-}
-
-// Whether the file is empty or its last byte ends a line.
-priv fn ends_line(path: str) -> bool needs { std.sys.Fs } {
-    let .Some(stat) = (try std.sys.Fs.stat(path)).ok() else { return true }
-    if stat.len == 0 { return true }
-    let .Some(fd) = (try std.sys.Fs.open(path, .Read)).ok() else { return true }
-    defer std.sys.Fs.close_quiet(move fd)
-    let last = std.bytes.Bytes.new()
-    let got = std.sys.Fs.read_at(fd, stat.len - 1, 1, mut last) ?? 0
-    got == 0 || last.view_of()[0] == '\n'
 }
 
 /// Reads a session file without touching it. Lines that are not JSON are skipped.
 pub fn Session.read(path: str) -> Session needs { std.sys.Fs } fails { SessionError } {
-    let (s, _) = read_session(path)?
+    let (s, _, _) = read_session(path)?
     s
 }
 
-// The session, and for a file of an older version the text it should become.
-priv fn read_session(path: str) -> (Session, Option<str>) needs { std.sys.Fs } fails { SessionError } {
+// The session, for an older version the text it should become, and whether a final newline is missing.
+priv fn read_session(path: str) -> (Session, Option<str>, bool) needs { std.sys.Fs } fails { SessionError } {
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), reason: kind.message() } }
-    let text = std.bytes.Bytes.from_vec(bytes).into_str_lossy()
-    let version = header_from(header_line_of(text, path)?, path)?.version
-    if version >= FORMAT_VERSION { return (session_from(move text, path)?, .None) }
-    let whole = std.text.join(migrate_lines(text.split("\n"), version), "\n")
+    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    let needs_nl = !text.is_empty() && text.byte(text.len() - 1) != '\n'
+    let (header_line, after_header) = first_header_line(text, path)?
+    let header = header_from(header_line, path)?
+    if header.version >= FORMAT_VERSION {
+        return (session_from_after(move text, path, move header_line, move header, after_header), .None, needs_nl)
+    }
+    let whole = std.text.join(migrate_lines(text.split("\n"), header.version), "\n")
     if !whole.ends_with("\n") { whole.push("\n") }
-    (session_from(whole.clone(), path)?, .Some(whole))
+    let (migrated_line, migrated_after) = first_header_line(whole, path)?
+    let migrated_header = header_from(migrated_line, path)?
+    (session_from_after(whole.clone(), path, move migrated_line, move migrated_header, migrated_after), .Some(whole), false)
 }
 
-// The first line that is JSON.
-priv fn header_line_of(text: str, path: str) -> str fails { SessionError } {
-    for line in std.text.split_views(text, "\n") {
-        let found: view str = std.text.trim_view(line)
-        if is_json(found) { return found.to_owned() }
+// Trims ASCII spaces, tabs and carriage returns on `raw[from..to]`.
+priv fn trim_span(raw: [u8], from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let b = to
+    while a < b && is_ascii_space(raw[a]) { a += 1 }
+    while b > a && is_ascii_space(raw[b - 1]) { b -= 1 }
+    (a, b)
+}
+
+priv fn is_ascii_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+// Scans lines from byte 0 until the first valid JSON line, returning its text and the byte offset after its newline.
+priv fn first_header_line(text: str, path: str) -> (str, u64) fails { SessionError } {
+    let raw: [u8] = text
+    let total = raw.len()
+    let pos: u64 = 0
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let (a, b) = trim_span(raw, pos, end)
+        let next = if end < total { end + 1 } else { total }
+        if a < b && is_json_bytes(raw[a..b]) { return (text[a..b].clone(), next) }
+        pos = next
     }
     fail .NotASession { path: path.clone() }
 }
 
-// Every line is read once, and none is copied.
-priv fn session_from(move text: str, path: str) -> Session fails { SessionError } {
-    let header_line = header_line_of(text, path)?
-    let header = header_from(header_line, path)?
-    let s = Session { header, path: .Some(path.clone()), header_line, flushed: true }
-    let lines = std.text.split_views(text, "\n")
-    s.entries.reserve(lines.len())
-    let seen_header = false
-    let next: u64 = 0
-    for i in 0..lines.len() {
-        let from = next
-        let to = from + lines[i].len()
-        next = to + 1
-        let line: view str = std.text.trim_view(lines[i])
-        if line.is_empty() || !is_json(line) { continue }
-        if !seen_header {
-            seen_header = true
-            continue
+// Every line is read once in a single streaming Pull pass, without allocating a line table or rescanning.
+priv fn session_from_after(move text: str, path: str, move header_line: str, move header: Header, after_header: u64) -> Session {
+    let raw: [u8] = text
+    let total = raw.len()
+    let est = std.bytes.count_byte(raw[after_header..total], '\n') + 1
+    let s = Session { header, path: .Some(path.clone()), header_line, by_id: Map.with_capacity<str, u64>(est), flushed: true }
+    s.entries.reserve(est)
+    s.path_kept.reserve(est)
+    let cached_ts: str = ""
+    let cached_ms: u64 = 0
+    let pos = after_header
+    while pos < total {
+        let end = std.bytes.find_byte(raw, pos, total, '\n')
+        let (a, b) = trim_span(raw, pos, end)
+        if a < b && raw[a] == '{' {
+            let read = try entry_from_bytes(raw[a..b], .Loaded { from: pos, to: end }, mut cached_ts, mut cached_ms)
+            if move read is .Ok(e) { remember(mut s, move e) }
         }
-        remember_line(mut s, line, .Loaded { from, to })
+        pos = if end < total { end + 1 } else { total }
     }
     s.loaded = move text
     s.settle_path()
@@ -196,9 +207,11 @@ priv fn replace_file(path: str, text: str) needs { std.sys.Fs } fails { SessionE
 }
 
 // Checks the whole line without building anything from it.
-priv fn is_json(line: str) -> bool {
-    let c = std.json.Cursor.new(line)
-    (try c.skip_value()).is_ok() && c.at_end()
+priv fn is_json(line: str) -> bool { is_json_bytes(line) }
+
+priv fn is_json_bytes(line: [u8]) -> bool {
+    let p = std.json.Pull.new(line)
+    (try p.skip_value()).is_ok() && p.at_end()
 }
 
 /// The session's first line, as it is stored.

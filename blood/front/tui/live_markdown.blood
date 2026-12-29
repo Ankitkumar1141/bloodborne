@@ -7,7 +7,12 @@ pub struct LiveMarkdown {
     priv base_attr: u64
     priv width: u64
     /// The text whose lines have been given out as final. It ends where the last block starts.
+    /// Populated by `next`; `next_appended` tracks only `done_len` and `done_tail` in O(1) memory.
     priv done: str = ""
+    priv done_len: u64 = 0
+    priv done_tail: str = ""
+    /// Byte length of the trailing sanitized `rest` up to its last `\n` already checked by `last_block_start`.
+    priv checked_end: u64 = 0
     /// The last line with text that was given out and the gaps after it, which a later block can still take away.
     priv held: Vec<Line> = []
     /// Set once the parts of the text no longer stand on their own.
@@ -26,16 +31,43 @@ pub fn LiveMarkdown.new(base: Tok, base_attr: u64 = 0, width: u64 = NO_LIMIT) ->
 /// The next lines, or nothing if `source` does not continue the last one in a way that keeps what was given out:
 /// then the caller has to render all of it with `markdown`.
 pub fn LiveMarkdown.next(mut m: LiveMarkdown, source: str) -> Option<LiveLines> {
-    if m.whole || !source.starts_with(m.done) { return .None }
-    let rest: str = source[m.done.len()..].clone()
-    let text = safe(rest)
+    if m.whole || m.done.len() != m.done_len || !source.starts_with(m.done) { return .None }
+    m.step(source, true)
+}
+
+// Fast O(1)-prefix path for strictly append-only streaming replies in `Transcript`.
+fn LiveMarkdown.next_appended(mut m: LiveMarkdown, source: str) -> Option<LiveLines> {
+    if m.whole || source.len() < m.done_len { return .None }
+    if m.done_len > 0 {
+        let tail_len = m.done_tail.len()
+        if !source.is_char_boundary(m.done_len) || !std.bytes.eq(source[m.done_len - tail_len..m.done_len], m.done_tail) {
+            return .None
+        }
+    }
+    m.step(source, false)
+}
+
+priv fn LiveMarkdown.step(mut m: LiveMarkdown, source: str, keep_done: bool) -> Option<LiveLines> {
+    let rest: view str = source[m.done_len..]
+    let clean = !terminal.has_term_hazard(rest)
+    let owned_text: str = if clean { "" } else { safe(rest.to_owned()) }
+    let text: view str = if clean { rest } else { owned_text }
     // Escape sequences are cut from the text as a whole, and a link definition changes the blocks before it.
-    if (text != rest && text != rest.replace("\t", "   ")) || may_define_link(text) {
+    if (!clean && text != rest && text != rest.to_owned().replace("\t", "   ")) || may_define_link(text) {
         m.whole = true
         return .None
     }
     let out = LiveLines {}
-    let cut = last_block_start(text)
+    let text_bytes: [u8] = text
+    let end = text_bytes.len()
+    while end > 0 && text_bytes[end - 1] != '\n' { end -= 1 }
+    let cut: u64 = if end == 0 || end == m.checked_end {
+        0
+    } else {
+        m.checked_end = end
+        last_block_start(text, end)
+    }
+    let open_start: u64 = 0
     if cut > 0 {
         let writer = Writer { base: m.base, base_attr: m.base_attr, width: m.width, lines: std.mem.take(mut m.held) }
         let given: u64 = if has_text(writer.lines) { 1 } else { 0 }
@@ -46,12 +78,22 @@ pub fn LiveMarkdown.next(mut m: LiveMarkdown, source: str) -> Option<LiveLines> 
         for i in given..keep { out.settled.push(writer.lines[i].clone()) }
         for i in keep.saturating_sub(1)..writer.lines.len() { m.held.push(writer.lines[i].clone()) }
         // Tabs are wider in `text`, so the place in `source` is found by its line.
-        m.done.push(first_lines(rest, newlines(text[..cut])))
-        text = text[cut..].clone()
+        let consumed: u64 = if clean {
+            cut
+        } else {
+            first_lines_len(rest, newlines(text[..cut]))
+        }
+        if keep_done { m.done.push(rest[..consumed]) }
+        m.done_len += consumed
+        let tail_from = m.done_len.saturating_sub(16)
+        while tail_from < m.done_len && !source.is_char_boundary(tail_from) { tail_from += 1 }
+        m.done_tail = source[tail_from..m.done_len].clone()
+        open_start = cut
+        m.checked_end = end - cut
     }
     let writer = Writer { base: m.base, base_attr: m.base_attr, width: m.width, lines: m.held.clone() }
     let given: u64 = if has_text(m.held) { 1 } else { 0 }
-    write_blocks(mut writer, text)
+    write_blocks(mut writer, text[open_start..])
     trim_end_gaps(mut writer)
     for i in given..writer.lines.len() { out.open.push(writer.lines[i].clone()) }
     .Some(out)
@@ -62,29 +104,26 @@ pub fn LiveMarkdown.gave_lines(m: LiveMarkdown) -> bool { has_text(m.held) }
 
 priv fn has_text(lines: Vec<Line>) -> bool { !lines.is_empty() && !is_gap(lines[0]) }
 
-priv fn newlines(text: str) -> u64 {
-    let count: u64 = 0
-    for b in std.bytes.of_str(text) { if b == '\n' { count += 1 } }
-    count
-}
+priv fn newlines(text: str) -> u64 { std.bytes.count_byte(text, '\n') }
 
-// The first `count` lines of `text`, with their ends.
-priv fn first_lines(text: str, count: u64) -> str {
-    let bytes = std.bytes.of_str(text)
+// Byte length of the first `count` lines of `text`, with their ends.
+priv fn first_lines_len(text: str, count: u64) -> u64 {
+    let bytes: [u8] = text
     let left = count
-    for i in 0..bytes.len() {
-        if left == 0 { return text[..i].clone() }
-        if bytes[i] == '\n' { left -= 1 }
+    let pos: u64 = 0
+    while left > 0 && pos < bytes.len() {
+        let nl = std.bytes.find_byte(bytes, pos, bytes.len(), '\n')
+        if nl >= bytes.len() { return bytes.len() }
+        pos = nl + 1
+        left -= 1
     }
-    text.clone()
+    pos
 }
 
 // Where the line starts on which the last top-level block begins, going by complete lines only: `2` can still become
 // `2. next`, which belongs to the list before it. More text changes nothing before this place.
-priv fn last_block_start(text: str) -> u64 {
-    let bytes = std.bytes.of_str(text)
-    let end = bytes.len()
-    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+priv fn last_block_start(text: str, end: u64) -> u64 {
+    let bytes: [u8] = text
     let depth: u64 = 0
     let start: u64 = 0
     md.parse_events(text[..end], .Gfm, { batch, _ =>
@@ -122,9 +161,12 @@ priv fn may_define_link(text: str) -> bool {
         let open = line.find("[") ?? line.len()
         // The label can have started on a line before.
         if open > end { return true }
-        let before: view str = line[..open]
-        let plain = true
-        for b in std.bytes.of_str(before) { if !" \t>-+*.)0123456789".contains(str.from_utf8_lossy([b])) { plain = false } }
+        let before: [u8] = line[..open]
+        let plain = for b in before {
+            if !(b == ' ' || b == '\t' || b == '>' || b == '-' || b == '+' || b == '*' || b == '.' || b == ')' || (b >= '0' && b <= '9')) {
+                break false
+            }
+        } else { true }
         if plain { return true }
     }
     false

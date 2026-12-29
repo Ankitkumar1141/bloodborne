@@ -27,8 +27,12 @@ pub fn provider_config(a: Args, place: Place, settings: agent.Settings, mut noti
         idle_ms: if settings.idle_ms == 0 { NO_IDLE_LIMIT_MS } else { settings.idle_ms },
     }
     if a.api_key is .Some(key) {
+        let target = key_provider(a, config.catalog.models())?
+        if target == "google-ai-ultra" {
+            fail Refused { reason: "--api-key cannot be used with google-ai-ultra. Use /login, or use --model google/<model> with a Gemini API key." }
+        }
         config.api_key = key.clone()
-        config.api_key_provider = key_provider(a, config.catalog.models())?
+        config.api_key_provider = target
     }
     config
 }
@@ -84,7 +88,7 @@ pub fn server_environment() -> Vec<(str, str)> needs { std.sys.Env } {
 }
 
 /// Where and how the tools work.
-pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Setup needs { std.sys.Env, std.sys.Fs } {
+pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings, need_screen: bool = true) -> tools.Setup needs { std.sys.Env, std.sys.Fs } {
     let c = std.json.Cursor.new(settings.raw)
     let bin_dir = std.sys.Env.var_non_empty("BLOODBORNE_BIN_DIR") ?? std.path.join(place.home, ".local/bin")
     let xdg_data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
@@ -92,10 +96,16 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
     let bank_dir = std.path.join(data_home, "blood-bank/bin")
     // Read from the user's own file only: a project must not be able to ask for the keys.
     let keys_allowed = std.json.Cursor.new(settings.global).bool_or("shellApiKeys", false) ?? false
+    let own_secrets: Vec<str> = [TOKEN_VARIABLE.clone(), ai.ULTRA_SECRET_VARIABLE.clone()]
     let hidden: Vec<str> = if keys_allowed {
-        [TOKEN_VARIABLE.clone(), ai.ULTRA_SECRET_VARIABLE.clone()]
+        own_secrets.clone()
     } else {
         secret_variables()
+    }
+    let screen = if need_screen {
+        tools.ScreenPrograms { hyprctl: std.sys.which("hyprctl", .BinaryOnly), grim: std.sys.which("grim", .BinaryOnly), wtype: std.sys.which("wtype", .BinaryOnly) }
+    } else {
+        tools.ScreenPrograms {}
     }
     tools.Setup {
         cwd: cwd.clone(),
@@ -107,8 +117,9 @@ pub fn tool_setup(place: Place, cwd: str, settings: agent.Settings) -> tools.Set
         command_prefix: c.str_or("shellCommandPrefix", "") ?? "",
         shell_env: tools.shell_environment(std.sys.Env.vars(), bin_dir),
         hidden_from_bash: hidden,
+        hidden_from_hand_off: own_secrets,
         resize_images: settings.resize_images,
         compact: std.sys.Env.var("BLOODBORNE_COMPACT") == .Some("1"),
-        screen: tools.ScreenPrograms { hyprctl: std.sys.which("hyprctl", .BinaryOnly), grim: std.sys.which("grim", .BinaryOnly), wtype: std.sys.which("wtype", .BinaryOnly) },
+        screen,
     }
 }

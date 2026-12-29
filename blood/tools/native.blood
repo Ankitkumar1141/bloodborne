@@ -213,7 +213,7 @@ priv fn row_route(row: BankRoute, rest: Vec<str>) -> Option<Route> {
 // A count for head or tail. For zero, btail prints names that tail leaves out.
 priv fn is_count(value: str) -> bool {
     let at: u64 = if value.starts_with("-") || value.starts_with("+") { 1 } else { 0 }
-    at < value.len && value.byte(at) >= '1' && value.byte(at) <= '9'
+    at < value.len && value.byte(at) >= '1' && value.byte(at) <= '9' && all_digits(value[at..value.len])
 }
 
 // `sed -n 10,20p FILE` as `bsed`. Any other script can write files or run commands.
@@ -307,11 +307,13 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
     let recursive = ripgrep
     let has_pattern = false
     let options = true
+    let had_dash_dash = false
     let i: u64 = 0
     while i < rest.len() {
         let word = rest[i].clone()
         if options && word == "--" {
             options = false
+            had_dash_dash = true
         } else if options && word.starts_with("--") {
             if is_grep_long_bool(word, ripgrep) {
                 flags.push(word.clone())
@@ -392,6 +394,9 @@ priv fn grep_route(program: str, rest: Vec<str>, ripgrep: bool) -> Option<Route>
     }
     if program == "fgrep" { args.push("-F") }
     for flag in flags { args.push(flag.clone()) }
+    let need_sep = had_dash_dash
+    for word in positionals { if word.starts_with("-") { need_sep = true } }
+    if need_sep { args.push("--") }
     for word in positionals { args.push(word.clone()) }
     .Some(Route { tool: "bgrep", args })
 }
@@ -507,6 +512,8 @@ priv fn is_fd_long_eq(word: str) -> bool {
 priv fn find_route(rest: Vec<str>) -> Option<Route> {
     let args: Vec<str> = ["-I", "-H"]
     let paths: Vec<str> = []
+    let pattern: Option<str> = .None
+    let ignore_case = false
     let i: u64 = 0
     while i < rest.len() && !rest[i].starts_with("-") {
         paths.push(rest[i].clone())
@@ -529,12 +536,12 @@ priv fn find_route(rest: Vec<str>) -> Option<Route> {
                 args.push("--min-depth")
                 args.push(value)
             } else if word == "-name" {
-                args.push("-g")
-                args.push(value)
+                if pattern.is_some() { return .None }
+                pattern = .Some(value)
             } else if word == "-iname" {
-                args.push("-i")
-                args.push("-g")
-                args.push(value)
+                if pattern.is_some() { return .None }
+                ignore_case = true
+                pattern = .Some(value)
             } else if value == "f" {
                 args.push("-t")
                 args.push("file")
@@ -547,6 +554,18 @@ priv fn find_route(rest: Vec<str>) -> Option<Route> {
             i += 2
         } else {
             return .None
+        }
+    }
+    match pattern {
+        .Some(glob) => {
+            if ignore_case { args.push("-i") }
+            args.push("-g")
+            if glob.starts_with("-") { args.push("--") }
+            args.push(glob)
+        }
+        .None => {
+            args.push("--")
+            args.push("")
         }
     }
     for path in paths { args.push(path.clone()) }
@@ -564,7 +583,8 @@ priv fn ls_route(rest: Vec<str>) -> Option<Route> {
             options = false
         } else if options && (word == "--all" || word == "--almost-all") {
             hidden = true
-        } else if options && word.starts_with("--color") {
+        } else if options && (word == "--color=never" || word == "--color=auto" || word == "--color=none"
+            || word == "--color=tty" || word == "--color=if-tty") {
             // Captured output is plain either way.
         } else if options && word.starts_with("--") {
             return .None
@@ -584,11 +604,9 @@ priv fn ls_route(rest: Vec<str>) -> Option<Route> {
     let args: Vec<str> = ["-d", "1", "-I"]
     if hidden { args.push("-H") }
     // `ls` and `ls .` list the working directory itself.
-    let here = true
-    for path in paths {
-        if path != "." { here = false }
+    if paths.is_empty() || (paths.len() == 1 && paths[0] == ".") {
+        return .Some(Route { tool: "bfd", args, from_ls: true })
     }
-    if here { return .Some(Route { tool: "bfd", args, from_ls: true }) }
     args.push("--")
     args.push("")
     for path in paths { args.push(path.clone()) }
@@ -603,9 +621,11 @@ priv fn du_route(rest: Vec<str>) -> Option<Route> {
     let unit = ""
     let paths: Vec<str> = []
     let options = true
+    let had_dash_dash = false
     for word in rest {
         if options && word == "--" {
             options = false
+            had_dash_dash = true
         } else if options && word == "--summarize" {
             summarize = true
         } else if options && word == "--human-readable" {
@@ -639,6 +659,9 @@ priv fn du_route(rest: Vec<str>) -> Option<Route> {
     if human { args.push("-h") }
     if unit != "" { args.push(unit) }
     if total { args.push("-c") }
+    let need_sep = had_dash_dash
+    for path in paths { if path.starts_with("-") { need_sep = true } }
+    if need_sep { args.push("--") }
     if paths.len() == 0 { args.push(".") }
     for path in paths { args.push(path.clone()) }
     .Some(Route { tool: "bdu", args })
@@ -709,7 +732,7 @@ priv fn jq_route(rest: Vec<str>) -> Option<Route> {
 /// awk as `bawk`, which runs with `-safe`: only its input operands and standard input are read.
 priv fn awk_route(rest: Vec<str>) -> Option<Route> {
     let args: Vec<str> = []
-    let file_program = false
+    let has_program = false
     let options = true
     let i: u64 = 0
     while i < rest.len() {
@@ -719,7 +742,7 @@ priv fn awk_route(rest: Vec<str>) -> Option<Route> {
             args.push("--")
         } else if options && (word == "-F" || word == "-v" || word == "-f") {
             if i + 1 >= rest.len() { return .None }
-            if word == "-f" { file_program = true }
+            if word == "-f" { has_program = true }
             args.push(word.clone())
             i += 1
             args.push(rest[i].clone())
@@ -734,15 +757,12 @@ priv fn awk_route(rest: Vec<str>) -> Option<Route> {
         } else if options && word.len > 1 && word.starts_with("-") {
             return .None
         } else {
+            has_program = true
             args.push(word.clone())
         }
         i += 1
     }
     // With no program and no -f program file, awk reads nothing the shell would not reject.
-    let has_program = file_program
-    for a in args {
-        if !a.starts_with("-") { has_program = true }
-    }
     if !has_program { return .None }
     .Some(Route { tool: "bawk", args })
 }

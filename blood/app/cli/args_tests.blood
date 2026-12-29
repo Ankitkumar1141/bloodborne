@@ -80,6 +80,10 @@ test "serve listens on loopback unless told otherwise, and keeps the usual optio
     let own = parse_args(["serve", "--host", "0.0.0.0", "--port", "0", "--token", "made-up", "--no-session", "--model", "x", "--no-mcp", "--plan"])
     assert own.errors.is_empty() && own.serve_host == "0.0.0.0" && own.serve_port == 0 && own.serve_token == .Some("made-up")
     assert own.no_session && own.no_mcp && own.model == .Some("x") && own.agent_mode == .Plan
+    assert !usual.allow_remote
+    let exposed = parse_args(["serve", "--host", "0.0.0.0", "--allow-remote"])
+    assert exposed.errors.is_empty() && exposed.allow_remote && exposed.serve_host == "0.0.0.0" && exposed.serve_token is .None
+    assert parse_args(["--allow-remote"]).errors == ["Unknown option: --allow-remote"]
 }
 
 test "serve refuses what it cannot do" {
