@@ -42,12 +42,16 @@ test "a change in /settings switches notifications at once" {
     let off: wire.Event = .Settings { json: "{\"terminal\":{\"notifications\":false}}" }
     let on: wire.Event = .Settings { json: "{}" }
     // What the screen loads when it opens is not a change.
-    assert notifications_switched(ui.view, off) is .None
+    let key = "terminal.notifications"
+    assert display_switch(ui.view, off, key) is .None
     let _ = ui.event(on.clone())
-    assert notifications_switched(ui.view, on) is .None
-    assert notifications_switched(ui.view, off) == .Some(false)
+    assert display_switch(ui.view, on, key) is .None
+    assert display_switch(ui.view, off, key) == .Some(false)
+    assert display_switch(ui.view, off, "fullscreenCopyOnSelect") is .None
+    let manual: wire.Event = .Settings { json: r#"{"fullscreenCopyOnSelect":false}"# }
+    assert display_switch(ui.view, manual, "fullscreenCopyOnSelect") == .Some(false)
     let _ = ui.event(off.clone())
-    assert notifications_switched(ui.view, on) == .Some(true)
+    assert display_switch(ui.view, on, key) == .Some(true)
 }
 
 priv fn notice_of(notify: terminal.NotifyProto, mux: terminal.Mux, title: str) -> str {

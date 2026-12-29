@@ -1,0 +1,160 @@
+// Fullscreen owns mouse reports, so selection works on the last frame the user saw.
+namespace front
+
+@derive(Copy, Eq)
+priv struct Hit {
+    row: u64
+    col: u64
+}
+
+@derive(Copy)
+priv struct TextSelection {
+    anchor: Hit
+    focus: Hit
+    held: bool
+    clicks: u8
+    pressed_ms: u64
+}
+
+priv const CLICK_MS: u64 = 350
+
+priv fn TextSelection.active(s: TextSelection) -> bool { s.clicks > 1 || s.anchor != s.focus }
+
+// A change to any selected row invalidates the gesture. Do not copy a different message when
+// output arrives or a panel opens under the pointer. Color changes and animation elsewhere are fine.
+priv fn TextSelection.still_visible(s: TextSelection, old: Frame, next: Frame) -> bool {
+    if old.margin != next.margin || old.content != next.content || old.rows.len() != next.rows.len() { return false }
+    for i in std.num.min(s.anchor.row, s.focus.row)..=std.num.max(s.anchor.row, s.focus.row) {
+        if old.rows[i].spans.len() != next.rows[i].spans.len() { return false }
+        for j in 0..old.rows[i].spans.len() {
+            if old.rows[i].spans[j].text != next.rows[i].spans[j].text { return false }
+        }
+    }
+    true
+}
+
+// The first and last cell touched are both included. Snap to whole graphemes, including when
+// a drag starts on the second cell of a wide character. Double-click joins the parts of a path.
+priv fn selection_columns(text: str, left: u64, right: u64, clicks: u8) -> (u64, u64) {
+    if clicks == 3 { return (0, cells(text)) }
+    let start = left
+    let end = right
+    let column: u64 = 0
+    let word_start: u64 = 0
+    let extending = false
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        let piece = text[i..next]
+        let after = column + cells(piece)
+        let word = clicks == 2 && !piece.trim().is_empty() && !"()[]{}<>,;:\"'`!?=|".contains(piece)
+        if column <= left && left < after { start = if word { word_start } else { column } }
+        if column < right && right <= after {
+            end = after
+            extending = word
+        } else if column >= right {
+            if !extending || !word { break }
+            end = after
+        }
+        if !word { word_start = after }
+        column = after
+        i = next
+    }
+    (start, end)
+}
+
+priv fn TextSelection.bounds(s: TextSelection) -> (Hit, Hit) {
+    let a = s.anchor
+    let b = s.focus
+    if a.row < b.row || (a.row == b.row && a.col <= b.col) { (a, b) } else { (b, a) }
+}
+
+// Highlight and copy use the same cell boundaries. Margins and decorative rails are not text.
+priv fn TextSelection.columns(s: TextSelection, frame: Frame, row: u64) -> (u64, u64) {
+    let (first, last) = s.bounds()
+    let left = if row == first.row { first.col.saturating_sub(frame.margin) } else { 0 }
+    let right = if row == last.row { (last.col + 1).saturating_sub(frame.margin) } else { frame.content }
+    if right <= left || left >= frame.content { return (0, 0) }
+    let (start, end) = selection_columns(frame.rows[row].plain(), left, right, s.clicks)
+    (start, std.num.min(end, frame.content))
+}
+
+priv fn TextSelection.text(s: TextSelection, frame: Frame) -> str {
+    if !s.active() { return "" }
+    let (first, last) = s.bounds()
+    let lines: Vec<str> = []
+    for i in first.row..=last.row {
+        let (left, right) = s.columns(frame, i)
+        let (_, rest) = split_at(frame.rows[i].spans, left)
+        let (selected, _) = split_at(rest, right.saturating_sub(left))
+        let row = Line { spans: selected }
+        lines.push(safe_one(row.plain()).trim_end())
+    }
+    std.text.join(lines, "\n")
+}
+
+// Keep the unmarked frame for hit testing. Only make a marked copy for an active selection.
+priv fn selection_frame(mut session: Session, move frame: Frame) -> Option<Frame> {
+    if session.selection is .Some(s) && !s.still_visible(session.frame, frame) { session.selection = .None }
+    session.frame = frame
+    let .Some(s) = session.selection else { return .None }
+    if !s.active() { return .None }
+    let marked = session.frame.clone()
+    let (first, last) = s.bounds()
+    for i in first.row..=last.row {
+        let (left, right) = s.columns(session.frame, i)
+        marked.rows[i].mark(left, right, .Selected)
+    }
+    .Some(marked)
+}
+
+// Return true when the event belongs to the selection rather than to the editor or a list.
+priv fn selection_input(mut session: Session, event: terminal.Event, now_ms: u64) -> bool {
+    if session.scrollback.is_some() { return false }
+    if event is .Mouse { kind, button, col, row, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+            session.selection = .None
+            return false
+        }
+        if button != 0 || session.frame.rows.is_empty() { return true }
+        let at = Hit { row: std.num.min(row.to_u64(), session.frame.rows.len() - 1), col: col.to_u64() }
+        if kind == terminal.MOUSE_PRESS {
+            let clicks: u8 = 1
+            if session.selection is .Some(old) && old.anchor == at && old.focus == at && old.clicks < 3
+                && now_ms.saturating_sub(old.pressed_ms) <= CLICK_MS { clicks = old.clicks + 1 }
+            session.selection = .Some(TextSelection { anchor: at, focus: at, held: true, clicks, pressed_ms: now_ms })
+            session.dirty = true
+        } else if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE {
+            let .Some(s) = session.selection else { return true }
+            if !s.held { return true }
+            let next = s
+            next.focus = at
+            next.held = kind != terminal.MOUSE_RELEASE
+            session.selection = .Some(next)
+            session.dirty = true
+            if !next.held && session.copy_on_select && next.active() {
+                let text = next.text(session.frame)
+                if !text.trim().is_empty() { session.copies.push(text) }
+            }
+        }
+        return true
+    }
+    let .Some(s) = session.selection else { return false }
+    if event is .Paste { .. } || event is .Resize { .. } || event is .Focus { gained: false } {
+        session.selection = .None
+        session.dirty = true
+        return false
+    }
+    let .Some(key) = chord_of(event) else { return false }
+    session.selection = .None
+    session.dirty = true
+    if !s.active() { return false }
+    if key.key == "escape" && key.mods == 0 { return true }
+    let copy = key.key == "c" && (key.mods == terminal.MOD_CTRL || key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT))
+    if copy || session.ui.keys.is(event, "app.message.copy") {
+        let text = s.text(session.frame)
+        if !text.trim().is_empty() { session.copies.push(text) }
+        return true
+    }
+    false
+}

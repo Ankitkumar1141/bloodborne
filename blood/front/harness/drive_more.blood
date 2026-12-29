@@ -46,6 +46,11 @@ priv fn lists(mut child: pty.Pty, mut watch: Watch) needs { pty.PtySys, std.os.L
     keys(mut child, mut watch, WHEEL_DOWN)?
     keys(mut child, mut watch, WHEEL_DOWN)?
     check(mut watch, "and back down", row_count(watch, "more rows") == 0)
+    // The title starts with a space, a diamond and a space. Drag across BLOOD.
+    keys(mut child, mut watch, "\x1b[<0;4;1M\x1b[<32;8;1M\x1b[<0;8;1m")?
+    expect_raw(mut child, mut watch, "dragging copies the selected text through OSC 52", "\x1b]52;c;QkxPT0Q=\x07")
+    keys(mut child, mut watch, "\x03")?
+    check(mut watch, "ctrl+c copies the selection instead of clearing the editor", occurrences(watch.raw, "\x1b]52;c;QkxPT0Q=\x07") == 2)
     keys(mut child, mut watch, "\x18")?
     expect_raw(mut child, mut watch, "ctrl+x copies the reply through OSC 52", "\x1b]52;c;RmluaXNoZWQg")
     expect(mut child, mut watch, "and says so", "Copied last agent message")

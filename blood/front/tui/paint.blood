@@ -90,6 +90,7 @@ pub fn paint(mut grid: terminal.Grid, frame: Frame, theme: Theme, soft: bool, no
                 // A match keeps the theme's search colors; the current one stands out more.
                 .Match => style_of(theme, .SearchMatchText, .SearchMatchBg, span.attr | UNDERLINE),
                 .Current => style_of(theme, .SearchMatchText, .SearchMatchBg, span.attr | BOLD | REVERSE),
+                .Selected => style_of(theme, .Text, .Plain, span.attr | REVERSE),
             }
             if span.live && span.mark == .None { style.fg = breathe(theme.color(span.color), theme.color(live_alt(span.color)), part) }
             // Nothing with a control or escape byte reaches the grid, whatever built the row.

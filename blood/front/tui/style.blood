@@ -23,9 +23,9 @@ pub const UNDERLINE: u64 = 4
 pub const STRIKE: u64 = 8
 pub const REVERSE: u64 = 16
 
-/// Whether a span is part of a search match, and of the current one.
+/// A search match, the current match or the mouse selection.
 @derive(Copy, Eq)
-pub enum Mark { None, Match, Current }
+pub enum Mark { None, Match, Current, Selected }
 
 /// A run of text drawn in one color.
 pub struct Span {

@@ -42,13 +42,13 @@ pub fn Attention.heard(mut a: Attention, event: wire.Event, now_ms: u64) -> Opti
     if looking { .None } else { said }
 }
 
-/// The value `/settings` has just given `terminal.notifications`, or nothing if `event` does not change it.
+/// The new value of a default-on display setting, or nothing if `event` does not change it.
 /// The first settings to arrive change nothing: on a server's session they are the server's own.
-pub fn notifications_switched(view: View, event: wire.Event) -> Option<bool> {
+priv fn display_switch(view: View, event: wire.Event, key: str) -> Option<bool> {
     let .Settings { json } = event else { return .None }
     if view.settings_count == 0 { return .None }
-    let before = setting_value_json(view.settings_json, "terminal.notifications", "true")
-    let now = setting_value_json(json, "terminal.notifications", "true")
+    let before = setting_value_json(view.settings_json, key, "true")
+    let now = setting_value_json(json, key, "true")
     if now == before { .None } else { .Some(now == "true") }
 }
 

@@ -27,6 +27,7 @@ pub struct InteractiveOptions {
     pub tree_filter: TreeFilter = .Default
     /// The regular mode (`tuiMode: "regular"`): the session stays in the terminal's scrollback.
     pub regular: bool = false
+    pub copy_on_select: bool = true
     /// The settings `terminal.images`, `terminal.showImages` and `terminal.imageWidthCells`.
     pub images: str = ""
     pub show_images: bool = true
@@ -77,6 +78,9 @@ priv struct Session {
     rows: u16
     dirty: bool
     copies: Vec<str>
+    copy_on_select: bool
+    selection: Option<TextSelection> = .None
+    frame: Frame = Frame {}
     closed: bool
     /// Set when the terminal has to be given back for something else.
     leave: Option<Leave>
@@ -115,7 +119,7 @@ priv fn session_for(move ui: Ui, move theme: Theme, options: InteractiveOptions,
         depth: .Mono,
         pictures: Pictures {},
         transcript: Transcript {}, room: Room {}, cols: 0, rows: 0, dirty: true, copies: [], closed: false, leave: .None,
-        notifications: options.notifications,
+        notifications: options.notifications, copy_on_select: options.copy_on_select,
     }
 }
 
@@ -298,7 +302,8 @@ priv fn take_events(mut session: Session, commands: std.sync.Channel<wire.Comman
         if event is .Closed { session.closed = true }
         session.ui.now_unix_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
         if session.attention.heard(event, std.sys.Clock.now() / 1_000_000) is .Some(text) { session.notice = .Some(text.clone()) }
-        if notifications_switched(session.ui.view, event) is .Some(on) { session.notifications = on }
+        if display_switch(session.ui.view, event, "terminal.notifications") is .Some(on) { session.notifications = on }
+        if display_switch(session.ui.view, event, "fullscreenCopyOnSelect") is .Some(on) { session.copy_on_select = on }
         // A run may have switched branches.
         if event is .Settled { .. } { session.ui.branch = git_branch(session.ui.view.status.cwd) }
         let effects = session.ui.event(move event)
@@ -350,7 +355,7 @@ priv fn drive(mut session: Session, commands: std.sync.Channel<wire.Command>, in
             session.last_title = title
         }
         for text in session.copies {
-            if !host.write(std.bytes.of_str(terminal.clip_seq(text))) { failed = true }
+            if !host.write(std.bytes.of_str(terminal.clip_seq_for(text, rt.caps.mux))) { failed = true }
         }
         session.copies = []
         if session.notice is .Some(text) {
@@ -406,6 +411,7 @@ priv const ASK_FOCUS_REPORTS: str = "\x1b[?1004$$p"
 
 priv fn take_input(mut session: Session, commands: std.sync.Channel<wire.Command>, received: [u8], input: terminal.Event) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
     if input is .Paste { .. } || input is .Key { .. } || input is .Mouse { .. } { session.attention.input_ms = std.sys.Clock.now() / 1_000_000 }
+    if selection_input(mut session, input, session.attention.input_ms) { return }
     let effects: Vec<Effect> = []
     match input {
         .Paste { span } => effects = session.ui.paste(str.from_utf8_lossy(received[span.off..span.off + span.len])),
@@ -436,6 +442,7 @@ priv fn draw(mut session: Session, mut rt: tui.Runtime<Msg>, mut host: terminal.
     let size = host.size()
     // The grid follows the window before anything is laid out for it.
     if size.ws_col != session.cols || size.ws_row != session.rows {
+        session.selection = .None
         session.cols = size.ws_col
         session.rows = size.ws_row
         rt.resize(size.ws_col, size.ws_row)
@@ -472,7 +479,11 @@ priv fn draw(mut session: Session, mut rt: tui.Runtime<Msg>, mut host: terminal.
     if !pictures.before.is_empty() && !host.write(std.bytes.of_str(pictures.before)) { return false }
     if pictures.repaint { terminal.redraw(mut rt.grid, mut rt.enc) }
     let soft = rt.caps.color == .Truecolor || rt.caps.color == .C256
-    let _ = rt.render_with_canvas(host.now(), { mut v => v.canvas("screen") }, { _, _, mut grid => paint(mut grid, frame, session.theme, soft, now) })
+    let marked = selection_frame(mut session, move frame)
+    let _ = rt.render_with_canvas(host.now(), { mut v => v.canvas("screen") }, { _, _, mut grid =>
+        if marked is .Some(selected) { paint(mut grid, selected, session.theme, soft, now) }
+        else { paint(mut grid, session.frame, session.theme, soft, now) }
+    })
     if !rt.flush(mut host) { return false }
     pictures.after.is_empty() || host.write(std.bytes.of_str(pictures.after))
 }

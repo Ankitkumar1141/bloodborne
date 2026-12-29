@@ -36,6 +36,7 @@ priv fn display_options(a: Args, place: Place, settings: agent.Settings, prompts
         external_editor: c.str_or("externalEditor", "") ?? "",
         double_escape: c.str_or("doubleEscapeAction", "") ?? "",
         regular: mode == "regular",
+        copy_on_select: c.bool_or("fullscreenCopyOnSelect", true) ?? true,
         show_thinking: !(c.bool_or("hideThinkingBlock", false) ?? false),
         tree_filter: tree_filter_of(c.str_or("treeFilterMode", "") ?? ""),
         images: images_word(t),
