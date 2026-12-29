@@ -88,13 +88,57 @@ pub fn answer_call(desk: std.sync.Shared<std.sync.Mutex<Desk>>, request_id: str,
     }
 }
 
-// What `Always` covers: every edit, this very command, or every call of another tool. The screen shows something else
-// each time, so a yes to it covers one picture, or one text typed.
+// The two-word prefix `Always` covers for a plain run of a safe test, check or read-only Git command.
+// Chaining, expansion, redirection, a subshell or a newline makes the command too wide to bound, and a quote or escape
+// can hide a flag from these checks, so those stay exact commands.
+priv fn bash_prefix(call: wire.ToolCall) -> Option<str> {
+    if call.name != "bash" { return .None }
+    let args = std.json.Value.parse(call.args) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = args.get_view("command") else { return .None }
+    let .Some(command) = value.as_str() else { return .None }
+    for op in ["$", "`", ";", "&", "|", "<", ">", "\n", "\r", "(", ")", "{", "}", "'", "\"", "\\", "*", "?", "["] {
+        if command.contains(op) { return .None }
+    }
+    let words = std.text.split_whitespace(command)
+    if words.len() < 2 { return .None }
+    let first = words[0].clone()
+    let second = words[1].clone()
+    let allowed = match first {
+        "blood" => second == "test" || second == "check" || second == "lint",
+        "cargo" => second == "test" || second == "check",
+        "go" => second == "test" || second == "vet",
+        "git" => second == "status" || second == "log" || second == "diff" || second == "show",
+        _ => false,
+    }
+    if !allowed { return .None }
+    if first == "git" {
+        for i in 2u64..words.len() {
+            if dangerous_git_flag(words[i]) { return .None }
+        }
+    }
+    .Some("$first $second")
+}
+
+// A later token that could write, run an external program, or override git's configuration stays exact.
+priv fn dangerous_git_flag(token: str) -> bool {
+    if token.starts_with("-c") { return true }
+    for flag in ["--output", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path"] {
+        if token == flag || token.starts_with("${flag}=") { return true }
+    }
+    false
+}
+
+// What `Always` covers: every edit, this very command (or its two-word runner prefix), or every call of another
+// tool. The screen shows something else each time, so a yes to it covers one picture, or one text typed.
 priv fn allowed_key(call: wire.ToolCall, access: wire.Access) -> Option<str> {
     match access {
         .Edit => .Some("edit"),
-        .Execute => .Some("${call.name} ${call.args}"),
-        .Read | .Delegate | .Unverified => .Some(call.name.clone()),
+        .Execute => if bash_prefix(call) is .Some(prefix) {
+            .Some("prefix:bash $prefix")
+        } else {
+            .Some("exact:${call.name} ${call.args}")
+        },
+        .Read | .Delegate | .Unverified => .Some("tool:${call.name}"),
         .Screen => .None,
     }
 }
@@ -102,7 +146,11 @@ priv fn allowed_key(call: wire.ToolCall, access: wire.Access) -> Option<str> {
 priv fn always_text(call: wire.ToolCall, access: wire.Access) -> str {
     match access {
         .Edit => "all file edits",
-        .Execute => "this exact command",
+        .Execute => if bash_prefix(call) is .Some(prefix) {
+            "commands starting with \"$prefix\""
+        } else {
+            "this exact command"
+        },
         .Read | .Delegate | .Unverified => "every call of ${call.name}",
         .Screen => "",
     }

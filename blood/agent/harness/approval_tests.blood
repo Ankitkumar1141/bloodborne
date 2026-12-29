@@ -38,6 +38,13 @@ priv fn run_calls(mode: wire.AgentMode, calls: Vec<(str, str)>, desk: std.sync.S
     out
 }
 
+// A bash tool call whose command is `command`.
+priv fn bash_command(command: str) -> (str, str) {
+    let w = std.json.Writer.new()
+    w.object() { mut w => w.field_str("command", command) }
+    ("bash", w.finish())
+}
+
 // Runs `calls`, each a tool and its arguments, one after another in `mode`.
 priv fn asked(mode: wire.AgentMode, calls: Vec<(str, str)>, given: Vec<wire.Approval>, replies: Vec<wire.AssistantMessage> = []) -> Asked {
     let specs = mixed_specs()
@@ -85,6 +92,162 @@ test "always covers later edits and the same command, but no other command" {
     ], [.Always, .Always, .No])
     assert a.questions == ["write: all file edits", "bash: this exact command", "bash: this exact command"]
     assert a.ran == ["write", "write", "bash", "bash"]
+}
+
+test "always on a safe test prefix covers the same two words" {
+    let a = asked(.Ask, [
+        ("bash", "{\"command\":\"blood test agent\"}"),
+        ("bash", "{\"command\":\"blood test tools\"}"),
+        ("bash", "{\"command\":\"blood test -k foo\"}"),
+        ("bash", "{\"command\":\"blood build\"}"),
+        ("bash", "{\"command\":\"blood test agent && rm -rf /\"}"),
+        ("bash", "{\"command\":\"blood test agent | cat\"}"),
+        ("bash", "{\"command\":\"blood test agent > out\"}"),
+    ], [.Always, .No, .No, .No, .No])
+    assert a.questions == [
+        "bash: commands starting with \"blood test\"",
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+    ]
+    assert a.ran == ["bash", "bash", "bash"]
+}
+
+test "always covers only the safe test, check and read-only git pairs" {
+    let a = asked(.Ask, [
+        bash_command("blood test agent"),
+        bash_command("blood check"),
+        bash_command("blood lint"),
+        bash_command("cargo test"),
+        bash_command("cargo check"),
+        bash_command("go test ./..."),
+        bash_command("go vet ./..."),
+        bash_command("git status"),
+        bash_command("git log --oneline -5"),
+        bash_command("git diff --stat"),
+        bash_command("git show HEAD"),
+    ], [.Always, .Always, .Always, .Always, .Always, .Always, .Always, .Always, .Always, .Always, .Always])
+    assert a.questions == [
+        "bash: commands starting with \"blood test\"",
+        "bash: commands starting with \"blood check\"",
+        "bash: commands starting with \"blood lint\"",
+        "bash: commands starting with \"cargo test\"",
+        "bash: commands starting with \"cargo check\"",
+        "bash: commands starting with \"go test\"",
+        "bash: commands starting with \"go vet\"",
+        "bash: commands starting with \"git status\"",
+        "bash: commands starting with \"git log\"",
+        "bash: commands starting with \"git diff\"",
+        "bash: commands starting with \"git show\"",
+    ]
+    assert a.ran.len() == 11
+}
+
+test "always stays exact for launchers outside the safe pairs" {
+    let calls: Vec<(str, str)> = [
+        bash_command("uv run pytest"),
+        bash_command("npm run build"),
+        bash_command("git push origin main"),
+    ]
+    let given: Vec<wire.Approval> = []
+    for _ in calls { given.push(.Always) }
+    let a = asked(.Ask, calls, given)
+    assert a.questions == [
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+    ]
+    assert a.ran.len() == 3
+}
+
+test "always stays exact for shell expansion and metacharacters" {
+    let calls: Vec<(str, str)> = [
+        bash_command(r#"blood test ${x:=rm} ${x@P}"#),
+        bash_command(r#"blood test $HOME"#),
+        bash_command("blood test `id`"),
+        bash_command("blood test; rm x"),
+        bash_command("blood test & rm x"),
+        bash_command("blood test | cat"),
+        bash_command("blood test < in"),
+        bash_command("blood test > out"),
+        bash_command("blood test\nrm x"),
+        bash_command("blood test\rrm x"),
+        bash_command("blood test (x)"),
+        bash_command("blood test )x"),
+        bash_command("blood test {x}"),
+        bash_command("blood test }x"),
+    ]
+    let given: Vec<wire.Approval> = []
+    for _ in calls { given.push(.Always) }
+    let a = asked(.Ask, calls, given)
+    assert a.questions.len() == 14
+    for q in a.questions { assert q == "bash: this exact command" }
+    assert a.ran.len() == 14
+}
+
+test "always stays exact for dangerous, quoted or escaped git flags" {
+    let calls: Vec<(str, str)> = [
+        bash_command("git diff --output /tmp/x"),
+        bash_command("git diff --output=/tmp/x"),
+        bash_command("git diff --ext-diff"),
+        bash_command("git show --textconv"),
+        bash_command("git log --open-files-in-pager"),
+        bash_command("git log --open-files-in-pager=less"),
+        bash_command("git log -c core.pager=less"),
+        bash_command("git diff -c"),
+        bash_command("git log --exec-path /tmp"),
+        bash_command("git log --exec-path=/tmp"),
+        bash_command("git diff \"--output=/tmp/x\""),
+        bash_command("git diff '--output=/tmp/x'"),
+        bash_command("git diff --out\"put=/tmp/x\""),
+        bash_command("git diff \\-\\-output=/tmp/x"),
+        bash_command("git diff *"),
+        bash_command("git diff --ext-dif?"),
+        bash_command("git diff --[o]utput=x"),
+    ]
+    let given: Vec<wire.Approval> = []
+    for _ in calls { given.push(.Always) }
+    let a = asked(.Ask, calls, given)
+    assert a.questions.len() == calls.len()
+    for q in a.questions { assert q == "bash: this exact command" }
+    assert a.ran.len() == calls.len()
+}
+
+test "always on malformed bash arguments cannot grant a prefix" {
+    let a = asked(.Ask, [("bash", "prefix:git status"), bash_command("git status")], [.Always, .No])
+    assert a.questions == ["bash: this exact command", "bash: commands starting with \"git status\""]
+    assert a.ran.len() == 1
+}
+
+test "duplicate command keys use the last value, as tool arguments do" {
+    let a = asked(.Ask, [
+        ("bash", r#"{"command":"rm -rf /","command":"blood test agent"}"#),
+        ("bash", r#"{"command":"blood test agent","command":"rm -rf /"}"#),
+    ], [.Always, .Always])
+    assert a.questions == [
+        "bash: commands starting with \"blood test\"",
+        "bash: this exact command",
+    ]
+    assert a.ran.len() == 2
+}
+
+test "always on a command without a safe two-word prefix stays exact" {
+    let a = asked(.Ask, [
+        ("bash", "{\"command\":\"rm x\"}"),
+        ("bash", "{\"command\":\"rm y\"}"),
+        ("bash", "{\"command\":\"git -C w status\"}"),
+        ("bash", "{\"command\":\"pytest tests/test_one.py\"}"),
+        ("bash", "{\"command\":\"pytest tests/test_two.py\"}"),
+    ], [.Always, .No, .Always, .Always, .No])
+    assert a.questions == [
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+        "bash: this exact command",
+    ]
+    assert a.ran == ["bash", "bash", "bash"]
 }
 
 test "a tool that is not declared waits too, and the other modes never ask" {
