@@ -17,6 +17,16 @@ pub struct Pipes {
     pub scratch: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
+/// Whether a failed pipe read is transient (`TimedOut`, `WouldBlock`/`EAGAIN`, or `EINTR`).
+pub fn is_transient_read(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .TimedOut => true,
+        .WouldBlock => true,
+        .Other { code } => code == 4i32,
+        _ => false,
+    }
+}
+
 /// Writes what the child's input accepts now.
 pub fn feed(mut child: std.sys.IoChild, mut pipes: Pipes) {
     while pipes.writable && pipes.sent < pipes.input.len() {
@@ -68,14 +78,14 @@ pub fn drain(mut child: std.sys.IoChild, mut pipes: Pipes, wait_ns: u64) needs {
                                 burst += more
                             }
                             .Err(error) => {
-                                if !(error.kind is .TimedOut) { pipes.out_open = false }
+                                if !is_transient_read(error.kind) { pipes.out_open = false }
                                 break
                             }
                         }
                     }
                 }
             }
-            .Err(error) => { if !(error.kind is .TimedOut) { pipes.out_open = false } }
+            .Err(error) => { if !is_transient_read(error.kind) { pipes.out_open = false } }
         }
     }
     if pipes.err_open {
@@ -92,7 +102,7 @@ pub fn drain(mut child: std.sys.IoChild, mut pipes: Pipes, wait_ns: u64) needs {
                     got_data = true
                 }
             }
-            .Err(error) => { if !(error.kind is .TimedOut) { pipes.err_open = false } }
+            .Err(error) => { if !is_transient_read(error.kind) { pipes.err_open = false } }
         }
     }
     if !waited && !got_data && wait_ns > 0 { std.sys.Clock.sleep(std.time.millis(1)) }

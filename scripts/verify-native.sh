@@ -19,10 +19,17 @@ found="$(blood --version)"
 [[ "$found" == "blood $BLOOD_VERSION" || "$found" == "blood $BLOOD_VERSION "* ]] || die "needs blood $BLOOD_VERSION, found: $found"
 
 cd "$ROOT/blood"
-if [[ -z "${BLOOD_JOBS:-}" && -r /proc/meminfo ]]; then
-	mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)"
-	if [[ -n "$mem_kb" && "$mem_kb" -le 16777216 ]]; then
-		export BLOOD_JOBS=4
+if [[ -z "${BLOOD_JOBS:-}" ]]; then
+	if [[ -r /proc/meminfo ]]; then
+		mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)"
+		if [[ -n "$mem_kb" && "$mem_kb" -le 16777216 ]]; then
+			export BLOOD_JOBS=4
+		fi
+	elif command -v sysctl >/dev/null 2>&1; then
+		mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || true)"
+		if [[ -n "$mem_bytes" && "$mem_bytes" -le 17179869184 ]]; then
+			export BLOOD_JOBS=4
+		fi
 	fi
 fi
 # A machine that has not built the port before lacks the locked packages, and the other commands do not fetch them.

@@ -9,7 +9,7 @@ permissions:
 
 concurrency:
   group: verify-native-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -67,6 +67,35 @@ jobs:
 
       - name: Package
         run: scripts/build-blood-release.sh --skip-build
+
+      - name: Smoke archive
+        run: |
+          set -euo pipefail
+          smoke="$RUNNER_TEMP/smoke"
+          smoke_home="$RUNNER_TEMP/smoke-home"
+          rm -rf "$smoke" "$smoke_home"
+          mkdir -p "$smoke" "$smoke_home"
+          (
+            cd blood/out/release
+            if command -v sha256sum >/dev/null; then
+              sha256sum -c SHA256SUMS
+            else
+              shasum -a 256 -c SHA256SUMS
+            fi
+          )
+          tar -xzf "blood/out/release/bloodborne-${{ matrix.os_name }}-${{ matrix.arch }}.tar.gz" -C "$smoke"
+          expected="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' blood/app/package.blood | head -n1)"
+          test -n "$expected"
+          bin="$smoke/bloodborne-v$expected-${{ matrix.os_name }}-${{ matrix.arch }}/bloodborne"
+          test -x "$bin"
+          got="$(env -i HOME="$smoke_home" PATH=/usr/bin:/bin "$bin" --version)"
+          test "$got" = "$expected"
+          doctor="$(env -i HOME="$smoke_home" PATH=/usr/bin:/bin "$bin" doctor)"
+          case "$doctor" in
+            *"[ok] bloodborne $expected"*) ;;
+            *) echo "unexpected doctor output: $doctor" >&2; exit 1 ;;
+          esac
+          rm -rf "$smoke" "$smoke_home"
 
       # A release publishes these: they run on older systems than an archive built on a rolling distribution.
       - name: Keep the archive

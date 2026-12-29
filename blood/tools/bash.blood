@@ -227,7 +227,7 @@ priv fn watch(
                         dirty = true
                     }
                 }
-                .Err(error) => { if !(error.kind is .TimedOut) { open = false } }
+                .Err(error) => { if !is_transient_read(error.kind) { open = false } }
             }
         } else if ending.code.is_none() {
             let wait = match deadline {
@@ -271,7 +271,25 @@ priv fn watch(
         }
         if ending.code.is_some() {
             let quiet_since = if last_output > ending.exited_at { last_output } else { ending.exited_at }
-            if !open || after - quiet_since >= EXIT_GRACE_NS { break }
+            if !open { break }
+            if after - quiet_since >= EXIT_GRACE_NS {
+                buffer.clear()
+                match try child.read_stdout_within(mut buffer, 0u64) {
+                    .Ok(count) => {
+                        if count == 0 {
+                            open = false
+                            break
+                        }
+                        take_output(mut capture, buffer.view_of())
+                        last_output = std.sys.Clock.now()
+                        dirty = true
+                    }
+                    .Err(error) => {
+                        if !is_transient_read(error.kind) { open = false }
+                        break
+                    }
+                }
+            }
         }
     }
     ending
