@@ -87,6 +87,20 @@ priv fn write_page(page: str, out: str, session_file: str, base: str, home: str)
         shown = absolute(shown, base, home)
     }
     let path = absolute(shown, base, home)
+    refuse_session(path, session_file)?
+    // Writing replaces the whole file, so only an earlier page may be in the way.
+    if !path.ends_with(".html") && !path.ends_with(".htm") && (try std.sys.Fs.stat(path)).ok() is .Some(_) {
+        fail ExportError { text: "$path already exists and its name does not end in .html or .htm, so it was not replaced" }
+    }
     try { std.sys.write_text(path, page)? } catch { std.sys.IoError { kind, .. } => fail ExportError { text: "$path: ${kind.message()}" } }
     shown
+}
+
+// An export never replaces the session it comes from, however the path is written.
+priv fn refuse_session(path: str, session_file: str) needs { std.sys.Fs } fails { ExportError } {
+    let same = path == session_file
+    if (try std.sys.Fs.stat(path)).ok() is .Some(there) && there.file_id() is .Some(id) {
+        if (try std.sys.Fs.stat(session_file)).ok() is .Some(session) && session.file_id() == .Some(id) { same = true }
+    }
+    if same { fail ExportError { text: "$path is the session itself. Choose another name for the export" } }
 }

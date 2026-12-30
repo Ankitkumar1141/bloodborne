@@ -24,6 +24,8 @@ pub fn export_session_jsonl(s: Session, out: str, base: str, home: str) -> str
         name = "session-$stamp.jsonl"
     }
     let path = absolute(name, base, home)
+    // The export holds only the current branch, so the other branches would be lost.
+    if s.path is .Some(file) { refuse_session(path, file)? }
     try {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
         std.sys.write_text(path, branch_jsonl(s, at_ms))?

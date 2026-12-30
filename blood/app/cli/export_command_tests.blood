@@ -38,3 +38,27 @@ test "--export writes a page with the theme's backgrounds and reports a missing 
         assert !std.sys.Fs.exists("/w/blocked.html")?
     }
 }
+
+test "--export exits 1 and leaves a file that is not a page" {
+    let first: str = "{\"type\":\"session\",\"version\":3,\"id\":\"a\",\"cwd\":\"/w\"}\n"
+    let second: str = "{\"type\":\"session\",\"version\":3,\"id\":\"b\",\"cwd\":\"/w\"}\n"
+    let place = Place { cwd: "/w", home: "/h", agent_dir: "/a", session_dir: .None }
+    for (out, why) in [("b.jsonl", "already exists"), ("a.jsonl", "is the session itself")] {
+        provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture } {
+            std.sys.Fs.make_dir_all("/w")?
+            std.sys.write_text("/w/a.jsonl", first)?
+            std.sys.write_text("/w/b.jsonl", second)?
+            assert export_file("a.jsonl", out, place) == 1
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains(why)
+            assert std.sys.Fs.read_text("/w/a.jsonl")? == first && std.sys.Fs.read_text("/w/b.jsonl")? == second
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/a.jsonl", first)?
+        std.sys.write_text("/w/page.html", "old page")?
+        assert export_file("a.jsonl", "page.html", place) == 0
+        assert std.sys.Fs.read_text("/w/page.html")?.starts_with("<!DOCTYPE html>")
+    }
+}

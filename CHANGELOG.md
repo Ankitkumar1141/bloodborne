@@ -4,6 +4,18 @@ What changes for you in each release. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-30
+
+### Fixed
+
+- Do not replace another file with an exported page. `bloodborne --export a.jsonl b.jsonl` wrote the page over `b.jsonl`. Now an HTML export refuses a file that exists unless its name ends in `.html` or `.htm`; an earlier page is still replaced.
+- Refuse `--export` and `/export` when the target is the session itself.
+- Say that no model matches when a `--list-models` search finds nothing, instead of asking you to sign in. ([#10](https://github.com/sxnzs/bloodborne/issues/10))
+- Refuse `mcp add` with `--env` for a `--url` server or `--header` for a local command, instead of leaving the value out without saying so. ([#11](https://github.com/sxnzs/bloodborne/issues/11))
+- Close `/settings` with the reason when you are attached to a server, instead of staying on "Loading…". ([#12](https://github.com/sxnzs/bloodborne/issues/12))
+- Say "Not a valid pattern" in `/resume` when a `re:` search has a mistake. ([#13](https://github.com/sxnzs/bloodborne/issues/13))
+- Warn in `doctor` when a setting has a value that cannot be used. ([#14](https://github.com/sxnzs/bloodborne/issues/14))
+
 ## [0.5.1] - 2026-12-29
 
 ### Added
@@ -155,7 +167,9 @@ First release: Pi v1.9.1 ported to Blood, for Linux ARM64.
 - Read web pages, search the web and keep a todo list.
 - Share a session with `bloodborne serve` and `attach`, and check your setup with `doctor`.
 
-[Unreleased]: https://github.com/sxnzs/bloodborne/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/sxnzs/bloodborne/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/sxnzs/bloodborne/releases/tag/v0.5.2
+[0.5.1]: https://github.com/sxnzs/bloodborne/releases/tag/v0.5.1
 [0.5.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.5.0
 [0.4.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.4.0
 [0.3.0]: https://github.com/sxnzs/bloodborne/releases/tag/v0.3.0

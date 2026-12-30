@@ -144,6 +144,57 @@ test "the default page name comes from the session file and lands where the prog
     }
 }
 
+test "a page replaces an earlier page and no other file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/w")?
+        for name in ["one.jsonl", "two.jsonl", "named.html", "notes.htm.bak"] { std.sys.write_text("/w/$name", SESSION)? }
+        for name in ["two.jsonl", "/w/two.jsonl", "notes.htm.bak"] {
+            let refused = try export_file_html("one.jsonl", name, "/w", "/h", wire.ExportTheme {})
+            assert refused is .Err(e) && e.text.contains("already exists and its name does not end in .html or .htm")
+        }
+        // A session is never replaced by its own page, whatever its name and however the path is written.
+        for (input, out) in [("one.jsonl", "one.jsonl"), ("named.html", "../w/./named.html")] {
+            let refused = try export_file_html(input, out, "/w", "/h", wire.ExportTheme {})
+            assert refused is .Err(e) && e.text.contains("is the session itself")
+        }
+        for name in ["one.jsonl", "two.jsonl", "named.html", "notes.htm.bak"] { assert std.sys.Fs.read_text("/w/$name")? == SESSION }
+        for name in ["old.html", "old.htm"] {
+            std.sys.write_text("/w/$name", "old page")?
+            assert export_file_html("one.jsonl", name, "/w", "/h", wire.ExportTheme {})? == name
+            assert std.sys.Fs.read_text("/w/$name")?.starts_with("<!DOCTYPE html>")
+        }
+        // A new file may have any name.
+        assert export_file_html("one.jsonl", "new.txt", "/w", "/h", wire.ExportTheme {})? == "new.txt"
+        // A running session's page goes through the same check.
+        let s = Session.start("/w", .Some("/d"), "id", .None)
+        talked(mut s)
+        let own: str = s.path.clone() ?? ""
+        let before = std.sys.Fs.read_text(own)?
+        for (out, why) in [(own.clone(), "is the session itself"), ("two.jsonl", "already exists")] {
+            let refused = try export_session_html(s, out, "/w", "/h", ExportState {}, wire.ExportTheme {})
+            assert refused is .Err(e) && e.text.contains(why)
+        }
+        assert std.sys.Fs.read_text(own)? == before && std.sys.Fs.read_text("/w/two.jsonl")? == SESSION
+    }
+}
+
+test "a JSONL export does not replace the running session, which holds other branches" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let s = Session.start("/w", .Some("/d"), "id", .None)
+        let first = spoken(mut s, user_text("one", 1))
+        let _ = spoken(mut s, .Assistant(reply("left")))
+        s.leaf = .Some(first)
+        let _ = spoken(mut s, .Assistant(reply("right")))
+        let own: str = s.path.clone() ?? ""
+        let before = std.sys.Fs.read_text(own)?
+        assert before.contains("left") && before.contains("right")
+        let refused = try export_session_jsonl(s, own, "/w", "/h")
+        assert refused is .Err(e) && e.text.contains("is the session itself")
+        assert std.sys.Fs.read_text(own)? == before
+        assert export_session_jsonl(s, "/d/copy.jsonl", "/w", "/h")? == "/d/copy.jsonl"
+    }
+}
+
 test "a branch is written as a session of its own with a straight chain" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let s = Session.start("/w", .None, "sid", .Some("/parent"))
